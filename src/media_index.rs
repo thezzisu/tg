@@ -514,7 +514,7 @@ fn discover_attach_file_dirs(attach_dir: &Path, session_id: &str, dirs: &mut Vec
     }
 }
 
-fn session_attach_dir_name(session_id: &str) -> String {
+pub(crate) fn session_attach_dir_name(session_id: &str) -> String {
     let mut hasher = Md5::new();
     hasher.update(session_id.as_bytes());
     hex::encode(hasher.finalize())

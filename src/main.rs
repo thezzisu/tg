@@ -64,7 +64,7 @@ fn messages_limit_or_default(
 }
 
 fn is_known_subcommand(value: &str) -> bool {
-    if matches!(value, "help" | "sql" | "emoji") {
+    if matches!(value, "help" | "sql" | "emoji" | "rec-image") {
         return true;
     }
     Cli::command()
@@ -599,6 +599,47 @@ enum Commands {
         /// Output sample rate for decoded pcm/wav
         #[arg(long, default_value_t = 24000)]
         sample_rate: u32,
+        /// Number of parallel jobs (0 = auto)
+        #[arg(long, default_value_t = 0)]
+        jobs: usize,
+    },
+    /// Export images embedded in forwarded chat-history messages
+    #[command(visible_alias = "rec-image")]
+    ForwardedImage {
+        /// Session username (tgid_xxx) or display name to search
+        session: String,
+        /// Path to decrypted databases
+        #[arg(
+            long,
+            default_value_os_t = paths::default_decrypted_dir(),
+            value_hint = clap::ValueHint::DirPath
+        )]
+        decrypted_dir: PathBuf,
+        /// Output directory for exported forwarded images
+        #[arg(
+            long,
+            default_value = "exported/forwarded-images",
+            value_hint = clap::ValueHint::DirPath
+        )]
+        output: PathBuf,
+        /// List discovered forwarded-record images without exporting
+        #[arg(long, conflicts_with_all = ["all", "index", "record_id", "item"])]
+        list: bool,
+        /// Export every discovered image (equivalent to --record-id alone for all records)
+        #[arg(long, conflicts_with_all = ["index"])]
+        all: bool,
+        /// Export the Nth image from --list output (1-based)
+        #[arg(long)]
+        index: Option<usize>,
+        /// Filter / export by record id (e.g. 102fd13a9c49d337). Alone means: export every item of that record.
+        #[arg(long = "record-id")]
+        record_id: Option<String>,
+        /// Specific item path within a record, e.g. "1_0". Requires --record-id
+        #[arg(long, requires = "record_id")]
+        item: Option<String>,
+        /// Include thumbnails (_t files). By default only originals are listed/exported.
+        #[arg(long)]
+        include_thumbs: bool,
         /// Number of parallel jobs (0 = auto)
         #[arg(long, default_value_t = 0)]
         jobs: usize,
@@ -1300,6 +1341,36 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Commands::ForwardedImage {
+            session,
+            decrypted_dir,
+            output,
+            list,
+            all,
+            index,
+            record_id,
+            item,
+            include_thumbs,
+            jobs,
+        } => {
+            let _ = cache::refresh_decrypted(&decrypted_dir, jobs);
+            let config = export::ForwardedImageExportConfig {
+                decrypted_dir: &decrypted_dir,
+                session_query: &session,
+                output_dir: &output,
+                list,
+                all,
+                index,
+                record_id: record_id.as_deref(),
+                item: item.as_deref(),
+                include_thumbs,
+                jobs,
+            };
+            if let Err(e) = export::export_forwarded_images(config) {
+                log::error!("Error: {}", e);
+                std::process::exit(1);
+            }
+        }
         Commands::Skill { command } => match command {
             SkillCommands::Install { dir } => {
                 match skill::install(skill::InstallOptions { target_dir: dir }) {
@@ -1379,6 +1450,8 @@ mod tests {
             "sticker",
             "emoji",
             "voice",
+            "forwarded-image",
+            "rec-image",
             "doctor",
             "refresh",
             "skill",

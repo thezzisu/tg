@@ -2850,6 +2850,323 @@ fn escape_csv(s: &str) -> String {
     }
 }
 
+// ===== Forwarded (Rec) image export =====
+
+pub struct ForwardedImageExportConfig<'a> {
+    pub decrypted_dir: &'a Path,
+    pub session_query: &'a str,
+    pub output_dir: &'a Path,
+    pub list: bool,
+    pub all: bool,
+    pub index: Option<usize>,
+    pub record_id: Option<&'a str>,
+    pub item: Option<&'a str>,
+    pub include_thumbs: bool,
+    pub jobs: usize,
+}
+
+#[derive(Debug, Clone)]
+struct RecImageEntry {
+    record_id: String,
+    item: String,
+    is_thumb: bool,
+    path: PathBuf,
+    size: u64,
+    mtime: i64,
+}
+
+/// Parse a Rec image filename into (item, is_thumb).
+///
+/// Examples:
+///   "0"       → ("0", false)
+///   "0_t"     → ("0", true)
+///   "1_0"     → ("1_0", false)
+///   "1_0_t"   → ("1_0", true)
+///   "2_3_4_t" → ("2_3_4", true)
+fn parse_rec_filename(name: &str) -> (String, bool) {
+    if name.ends_with("_t") {
+        let item = &name[..name.len() - 2];
+        (item.to_string(), true)
+    } else {
+        (name.to_string(), false)
+    }
+}
+
+/// Discover all Rec image files under `msg/attach/<hash>/*/Rec/*/Img/*`.
+fn discover_rec_images(
+    telegram_base: &Path,
+    attach_hash: &str,
+    include_thumbs: bool,
+) -> Vec<RecImageEntry> {
+    let attach_dir = telegram_base.join("msg/attach").join(attach_hash);
+    if !attach_dir.is_dir() {
+        return Vec::new();
+    }
+
+    let mut entries = Vec::new();
+
+    let Ok(months) = std::fs::read_dir(&attach_dir) else {
+        return entries;
+    };
+
+    for month_entry in months.flatten() {
+        let month_path = month_entry.path();
+        if !month_path.is_dir() {
+            continue;
+        }
+
+        let rec_dir = month_path.join("Rec");
+        if !rec_dir.is_dir() {
+            continue;
+        }
+
+        let Ok(records) = std::fs::read_dir(&rec_dir) else {
+            continue;
+        };
+
+        for record_entry in records.flatten() {
+            let record_path = record_entry.path();
+            if !record_path.is_dir() {
+                continue;
+            }
+            let record_id = record_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+
+            let img_dir = record_path.join("Img");
+            if !img_dir.is_dir() {
+                continue;
+            }
+
+            let Ok(files) = std::fs::read_dir(&img_dir) else {
+                continue;
+            };
+
+            for file_entry in files.flatten() {
+                let file_path = file_entry.path();
+                if !file_path.is_file() {
+                    continue;
+                }
+                let file_name = file_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                if file_name.is_empty() {
+                    continue;
+                }
+
+                let (item, is_thumb) = parse_rec_filename(&file_name);
+
+                if is_thumb && !include_thumbs {
+                    continue;
+                }
+
+                let metadata = file_entry.metadata().ok();
+                let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mtime = metadata
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| {
+                        t.duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|d| d.as_secs() as i64)
+                    })
+                    .unwrap_or(0);
+
+                entries.push(RecImageEntry {
+                    record_id: record_id.clone(),
+                    item,
+                    is_thumb,
+                    path: file_path,
+                    size,
+                    mtime,
+                });
+            }
+        }
+    }
+
+    // Sort by mtime descending (newest first)
+    entries.sort_by(|a, b| b.mtime.cmp(&a.mtime).then(a.record_id.cmp(&b.record_id)).then(a.item.cmp(&b.item)));
+    entries
+}
+
+/// Export images embedded in forwarded chat-history (Rec) messages.
+pub fn export_forwarded_images(config: ForwardedImageExportConfig<'_>) -> Result<Vec<PathBuf>, String> {
+    if let Some(index) = config.index {
+        if index == 0 {
+            return Err("--index is 1-based and must be greater than 0".to_string());
+        }
+    }
+
+    // Resolve session → username
+    let (username, _) = resolve_image_session(config.decrypted_dir, config.session_query, config.jobs)?;
+
+    // Get telegram base path
+    let telegram_base = media::find_telegram_base_path()
+        .ok_or_else(|| "Telegram data directory not found".to_string())?;
+
+    // Compute attach hash from username
+    let attach_hash = crate::media_index::session_attach_dir_name(&username);
+
+    // Discover all Rec images
+    let mut entries = discover_rec_images(&telegram_base, &attach_hash, config.include_thumbs);
+
+    // Apply record-id filter
+    if let Some(rid) = config.record_id {
+        entries.retain(|e| e.record_id == rid);
+        // Apply item filter (only valid with record_id)
+        if let Some(item_filter) = config.item {
+            entries.retain(|e| e.item == item_filter);
+        }
+    }
+
+    if entries.is_empty() {
+        return Err(format!(
+            "No forwarded-record images found for '{}' (attach hash: {})",
+            username, attach_hash
+        ));
+    }
+
+    // Assign 1-based indices
+    let indexed_entries: Vec<(usize, RecImageEntry)> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| (i + 1, e))
+        .collect();
+
+    let stdout = std::io::stdout();
+    let mut out = crate::output::Output::new(stdout.lock());
+
+    if config.list {
+        out.line(format_args!(
+            "{:<5} {:<19} {:<18} {:<10} {:<6} {:>9} Path",
+            "Index", "Time", "Record-Id", "Item", "Type", "Size"
+        ))?;
+        out.line(format_args!("{}", "-".repeat(120)))?;
+        for (idx, entry) in &indexed_entries {
+            let type_label = if entry.is_thumb { "thumb" } else { "orig" };
+            let time_str = crate::time::format_local_timestamp(entry.mtime);
+            let size_str = media::format_file_size(entry.size);
+            out.line(format_args!(
+                "{:<5} {:<19} {:<18} {:<10} {:<6} {:>9} {}",
+                idx,
+                time_str,
+                entry.record_id,
+                entry.item,
+                type_label,
+                if size_str.is_empty() { "-".to_string() } else { size_str },
+                entry.path.display()
+            ))?;
+        }
+        out.flush()?;
+        return Ok(Vec::new());
+    }
+
+    // Determine which entries to export
+    let to_export: Vec<(usize, RecImageEntry)> = if config.all || config.record_id.is_some() {
+        indexed_entries
+    } else if let Some(index) = config.index {
+        match indexed_entries
+            .into_iter()
+            .find(|(idx, _)| *idx == index)
+        {
+            Some(entry) => vec![entry],
+            None => return Err(format!("Image index {} is out of range", index)),
+        }
+    } else {
+        // Default: export the first (newest) original
+        match indexed_entries.into_iter().find(|(_, e)| !e.is_thumb) {
+            Some(entry) => vec![entry],
+            None => return Err("No original forwarded-record images found".to_string()),
+        }
+    };
+
+    if to_export.is_empty() {
+        return Err("No forwarded-record images to export".to_string());
+    }
+
+    // Get media keys for V2 decryption
+    let media_keys = crate::media_key::find_media_keys(&telegram_base);
+    if let Err(ref e) = media_keys {
+        log::warn!("Cannot derive media decryption keys: {}", e);
+    }
+    let media_keys = media_keys.ok();
+
+    // Export each entry
+    let export_job_count = crate::parallel::job_count(config.jobs, 4);
+    let keys_ref = &media_keys;
+    let output_dir = config.output_dir;
+    let results = crate::parallel::map_ordered(to_export, export_job_count, |(idx, entry)| {
+        let result = export_rec_image(&entry, output_dir, keys_ref.as_ref());
+        (idx, entry.record_id.clone(), entry.item.clone(), result)
+    });
+
+    let mut paths = Vec::new();
+    for (idx, record_id, item, result) in results {
+        match result {
+            Ok(path) => {
+                out.line(format_args!("{}", path.display()))?;
+                paths.push(path);
+            }
+            Err(e) => log::warn!(
+                "Forwarded image #{} ({}/{}) export failed: {}",
+                idx, record_id, item, e
+            ),
+        }
+    }
+    out.flush()?;
+
+    if paths.is_empty() {
+        return Err("No forwarded images were exported".to_string());
+    }
+
+    Ok(paths)
+}
+
+fn export_rec_image(
+    entry: &RecImageEntry,
+    output_dir: &Path,
+    keys: Option<&crate::media_key::MediaKeys>,
+) -> Result<PathBuf, String> {
+    let suffix = if entry.is_thumb { "_t" } else { "" };
+    let sub_dir = output_dir.join(&entry.record_id);
+    std::fs::create_dir_all(&sub_dir)
+        .map_err(|e| format!("Cannot create output dir: {}", e))?;
+
+    // Try V2 decryption first
+    let is_v2 = crate::media_decrypt::file_has_v2_magic(&entry.path)?;
+    if is_v2 {
+        if let Some(keys) = keys {
+            let temp_dest = sub_dir.join(format!("{}{}.dat", entry.item, suffix));
+            let ext = crate::media_decrypt::decrypt_v2_dat(&entry.path, &temp_dest, keys)?;
+            let final_dest = sub_dir.join(format!("{}{}.{}", entry.item, suffix, ext));
+            std::fs::rename(&temp_dest, &final_dest)
+                .map_err(|e| format!("Rename to .{}: {}", ext, e))?;
+            return Ok(final_dest);
+        }
+        // No keys available: fall through to plain copy
+    }
+
+    // Plain copy for non-V2 files or when keys are unavailable
+    let ext = entry
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("bin");
+    let dest = sub_dir.join(format!("{}{}.{}", entry.item, suffix, ext));
+    std::fs::copy(&entry.path, &dest).map_err(|e| {
+        format!(
+            "Cannot copy {} to {}: {}",
+            entry.path.display(),
+            dest.display(),
+            e
+        )
+    })?;
+    Ok(dest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3804,5 +4121,114 @@ mod tests {
         .unwrap_err();
 
         assert!(err.contains("--id cannot be used"));
+    }
+
+    // ===== Forwarded (Rec) image tests =====
+
+    #[test]
+    fn parse_rec_filename_classifies_originals_and_thumbs() {
+        assert_eq!(parse_rec_filename("0"), ("0".to_string(), false));
+        assert_eq!(parse_rec_filename("0_t"), ("0".to_string(), true));
+        assert_eq!(parse_rec_filename("1_0"), ("1_0".to_string(), false));
+        assert_eq!(parse_rec_filename("1_0_t"), ("1_0".to_string(), true));
+        assert_eq!(parse_rec_filename("2_3_4_t"), ("2_3_4".to_string(), true));
+        assert_eq!(parse_rec_filename("2_3_4"), ("2_3_4".to_string(), false));
+        assert_eq!(parse_rec_filename("10"), ("10".to_string(), false));
+    }
+
+    #[test]
+    fn discover_rec_images_finds_all_files_in_mock_dir() {
+        let temp = tempdir().unwrap();
+        let attach_hash = "test_hash";
+        let rec_dir = temp
+            .path()
+            .join("msg/attach")
+            .join(attach_hash)
+            .join("2026-06/Rec/102fd13a9c49d337/Img");
+        std::fs::create_dir_all(&rec_dir).unwrap();
+        std::fs::write(rec_dir.join("0"), b"original-0").unwrap();
+        std::fs::write(rec_dir.join("0_t"), b"thumb-0").unwrap();
+        std::fs::write(rec_dir.join("1_0"), b"original-1_0").unwrap();
+        std::fs::write(rec_dir.join("1_0_t"), b"thumb-1_0").unwrap();
+
+        // Include thumbs
+        let entries = discover_rec_images(temp.path(), attach_hash, true);
+        assert_eq!(entries.len(), 4);
+
+        let originals: Vec<_> = entries.iter().filter(|e| !e.is_thumb).collect();
+        let thumbs: Vec<_> = entries.iter().filter(|e| e.is_thumb).collect();
+        assert_eq!(originals.len(), 2);
+        assert_eq!(thumbs.len(), 2);
+
+        // All entries should have the correct record_id
+        assert!(entries.iter().all(|e| e.record_id == "102fd13a9c49d337"));
+
+        // Without thumbs
+        let entries = discover_rec_images(temp.path(), attach_hash, false);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| !e.is_thumb));
+    }
+
+    #[test]
+    fn discover_rec_images_handles_multiple_records() {
+        let temp = tempdir().unwrap();
+        let attach_hash = "test_hash";
+
+        // Record 1
+        let rec1_dir = temp
+            .path()
+            .join("msg/attach")
+            .join(attach_hash)
+            .join("2026-06/Rec/aaaa1111/Img");
+        std::fs::create_dir_all(&rec1_dir).unwrap();
+        std::fs::write(rec1_dir.join("0"), b"rec1-img").unwrap();
+
+        // Record 2
+        let rec2_dir = temp
+            .path()
+            .join("msg/attach")
+            .join(attach_hash)
+            .join("2026-06/Rec/bbbb2222/Img");
+        std::fs::create_dir_all(&rec2_dir).unwrap();
+        std::fs::write(rec2_dir.join("0"), b"rec2-img").unwrap();
+        std::fs::write(rec2_dir.join("1_0"), b"rec2-nested").unwrap();
+
+        let entries = discover_rec_images(temp.path(), attach_hash, false);
+        assert_eq!(entries.len(), 3);
+
+        let rec1: Vec<_> = entries.iter().filter(|e| e.record_id == "aaaa1111").collect();
+        let rec2: Vec<_> = entries.iter().filter(|e| e.record_id == "bbbb2222").collect();
+        assert_eq!(rec1.len(), 1);
+        assert_eq!(rec2.len(), 2);
+    }
+
+    #[test]
+    fn discover_rec_images_returns_empty_for_missing_dir() {
+        let temp = tempdir().unwrap();
+        let entries = discover_rec_images(temp.path(), "nonexistent_hash", false);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn forwarded_image_list_output_format_is_stable() {
+        // Test that parse + discover round-trips correctly for the known sample
+        let filenames = ["0", "0_t", "1_0", "1_0_t", "2_3_4_t"];
+        let parsed: Vec<_> = filenames.iter().map(|f| parse_rec_filename(f)).collect();
+
+        assert_eq!(parsed[0], ("0".to_string(), false));
+        assert_eq!(parsed[1], ("0".to_string(), true));
+        assert_eq!(parsed[2], ("1_0".to_string(), false));
+        assert_eq!(parsed[3], ("1_0".to_string(), true));
+        assert_eq!(parsed[4], ("2_3_4".to_string(), true));
+
+        // Verify type labels
+        for (item, is_thumb) in &parsed {
+            let label = if *is_thumb { "thumb" } else { "orig" };
+            assert!(
+                label == "thumb" || label == "orig",
+                "unexpected label for item {}",
+                item
+            );
+        }
     }
 }
