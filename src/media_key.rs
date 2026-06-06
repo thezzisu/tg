@@ -21,15 +21,31 @@ pub struct MediaKeys {
 /// Derive media decryption keys for the current Telegram account.
 ///
 /// `telegram_base` should be the path returned by [`media::find_telegram_base_path()`].
+///
+/// The `code` is resolved from the kvcomm `key_<code>_*.statistic` filename when
+/// available (WeChat <= 4.0.x). WeChat 4.1.x dropped the `code` from that
+/// filename, so we fall back to recovering it from the running client's process
+/// memory (see [`crate::media_code`]).
 pub fn find_media_keys(telegram_base: &Path) -> Result<MediaKeys, String> {
     let clean_account_id = extract_clean_account_id(telegram_base)?;
-    let kvcomm_dir = find_kvcomm_dir()?;
-    let code = find_code_in_kvcomm(&kvcomm_dir)?;
+    let code = resolve_code(telegram_base, &clean_account_id)?;
 
     let xor_key = (code & 0xff) as u8;
     let aes_key = derive_aes_key(code, &clean_account_id);
 
     Ok(MediaKeys { aes_key, xor_key })
+}
+
+/// Resolve the media `code`, preferring the on-disk kvcomm filename and falling
+/// back to a process-memory scan validated against a local V2 `.dat` sample.
+fn resolve_code(telegram_base: &Path, clean_account_id: &str) -> Result<u64, String> {
+    if let Ok(kvcomm_dir) = find_kvcomm_dir() {
+        if let Ok(code) = find_code_in_kvcomm(&kvcomm_dir) {
+            return Ok(code);
+        }
+    }
+
+    crate::media_code::find_media_code(telegram_base, clean_account_id)
 }
 
 /// Derive the 16-byte AES key as ASCII bytes.

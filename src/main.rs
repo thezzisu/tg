@@ -10,6 +10,7 @@ mod export;
 mod index_policy;
 mod logger;
 mod media;
+mod media_code;
 mod media_decrypt;
 mod media_index;
 mod media_key;
