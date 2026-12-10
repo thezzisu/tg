@@ -1,11 +1,14 @@
 package media
 
 import (
+	"crypto/aes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -30,8 +33,19 @@ type CachedImage struct {
 	// Ext matches MIME: jpg, png, gif or webp.
 	Ext  string
 	Data []byte
-	// Variant names the copy used, e.g. "standard" or "thumbnail".
+	// Variant names the copy used, e.g. "original", "standard", or "thumbnail".
 	Variant string
+}
+
+// ForwardedRef locates one image embedded inside a forwarded chat-history
+// message under `<month>/Rec/<RecordDir>/Img/<Slot>[_t]`.
+type ForwardedRef struct {
+	RecordDir string
+	LocalID   int64
+	Month     string
+	Slot      string
+	DataSize  uint64
+	ThumbSize uint64
 }
 
 // IsMediaID reports whether id is a cache id: 32 lowercase hex characters.
@@ -99,28 +113,52 @@ var ErrNoMediaBase = errors.New("Local media cache not found; images are only av
 // covers.
 var ErrNotCached = errors.New("not in the local cache (never downloaded, or cleared)")
 
-// Cache loads cached images of one chat by id for `tg media`.
+// Cache loads cached images of one chat by id for `tg media` and resolves
+// forwarded `Rec` image locations for `tg media` and `tg export`.
 type Cache struct {
 	env  env.Env
 	base string
+	// attachMonths are per-chat `<YYYY-MM>` attachment directories, newest first.
+	attachMonths []string
 	// imageDirs are `msg/attach/<md5(chat)>/<YYYY-MM>/Img`, newest first.
 	imageDirs []string
 	// videoDirs are `msg/video/<YYYY-MM>`, newest first.
 	videoDirs []string
 
-	keysOnce sync.Once
-	keys     Keys
-	keysErr  error
+	forwardedLoader func() (map[string][]ForwardedRef, error)
+	forwardedOnce   sync.Once
+	forwardedRefs   map[string][]ForwardedRef
+	forwardedErr    error
+
+	keysMu  sync.Mutex
+	hasKeys bool
+	keys    Keys
 }
 
 // OpenCache opens the media cache of username. With minMonth (`YYYY-MM`,
 // "" for none), month directories before it are invisible.
 func OpenCache(e env.Env, username, minMonth string) (*Cache, error) {
-	base, ok := FindBase(e)
+	return OpenCacheForAccount(e, "", "", username, minMonth)
+}
+
+// OpenCacheForStore opens the media cache of username for the account owning dbDir.
+func OpenCacheForStore(e env.Env, dbDir, username, minMonth string) (*Cache, error) {
+	return OpenCacheForAccount(e, dbDir, "", username, minMonth)
+}
+
+// OpenCacheForAccount opens the media cache of username restricted to the
+// account owning dbDir / accountID.
+func OpenCacheForAccount(e env.Env, dbDir, accountID, username, minMonth string) (*Cache, error) {
+	base, ok := FindBaseForAccount(e, dbDir, accountID)
 	if !ok {
 		return nil, ErrNoMediaBase
 	}
 	return newCache(e, base, username, minMonth), nil
+}
+
+// NewCacheAtBase opens a Cache rooted at an already-discovered media base.
+func NewCacheAtBase(e env.Env, base, username, minMonth string) *Cache {
+	return newCache(e, base, username, minMonth)
 }
 
 func newCache(e env.Env, base, username, minMonth string) *Cache {
@@ -128,6 +166,7 @@ func newCache(e env.Env, base, username, minMonth string) *Cache {
 	chat := filepath.Join(base, "msg/attach", chatHash)
 	c := &Cache{env: e, base: base}
 	for _, m := range monthDirs(chat, minMonth) {
+		c.attachMonths = append(c.attachMonths, m)
 		c.imageDirs = append(c.imageDirs, filepath.Join(m, "Img"))
 	}
 	c.videoDirs = monthDirs(filepath.Join(base, "msg/video"), minMonth)
@@ -136,6 +175,7 @@ func newCache(e env.Env, base, username, minMonth string) *Cache {
 	if isDir(fileStorage) {
 		fsChat := filepath.Join(fileStorage, "MsgAttach", chatHash)
 		for _, m := range monthDirs(fsChat, minMonth) {
+			c.attachMonths = append(c.attachMonths, m)
 			for _, sub := range []string{"Img", "Image"} {
 				c.imageDirs = append(c.imageDirs, filepath.Join(m, sub))
 			}
@@ -146,18 +186,42 @@ func newCache(e env.Env, base, username, minMonth string) *Cache {
 	return c
 }
 
+// SetForwardedLoader registers a lazy loader for embedded images inside
+// forwarded chat-history records, consulted only when top-level cache lookup
+// misses.
+func (c *Cache) SetForwardedLoader(fn func() (map[string][]ForwardedRef, error)) {
+	c.forwardedLoader = fn
+}
+
 // Location is a cached file Find chose.
 type Location struct {
 	Path    string
 	Variant string
 }
 
-// Find returns the first cached copy of id in variant order (see
-// candidates), searching months newest first. It returns ErrNotCached when
-// none exists. id must satisfy IsMediaID.
+// Find returns the first cached copy of id in variant order.
 func (c *Cache) Find(id string, size Size) (Location, error) {
+	locs, err := c.FindAll(id, size)
+	if err != nil {
+		return Location{}, err
+	}
+	return locs[0], nil
+}
+
+// FindAll returns every cached copy of id in variant preference order (newest
+// month first within each variant), followed by forwarded `Rec` copies when a
+// forwarded loader is configured.
+func (c *Cache) FindAll(id string, size Size) ([]Location, error) {
 	if !IsMediaID(id) {
 		panic("media id must be validated by the caller")
+	}
+	var out []Location
+	seen := map[string]bool{}
+	add := func(loc Location) {
+		if !seen[loc.Path] {
+			seen[loc.Path] = true
+			out = append(out, loc)
+		}
 	}
 	for _, cand := range candidates(id, size) {
 		dirs := c.imageDirs
@@ -166,28 +230,310 @@ func (c *Cache) Find(id string, size Size) (Location, error) {
 		}
 		for _, d := range dirs {
 			if p := filepath.Join(d, cand.name); isFile(p) {
-				return Location{Path: p, Variant: cand.variant}, nil
+				add(Location{Path: p, Variant: cand.variant})
 			}
 		}
 	}
-	return Location{}, ErrNotCached
+	if len(out) == 0 || c.forwardedLoader != nil {
+		fwd, err := c.findAllForwardedByID(id, size)
+		if err != nil && len(out) == 0 {
+			return nil, err
+		}
+		for _, loc := range fwd {
+			add(loc)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNotCached
+	}
+	return out, nil
+}
+
+// FindForwarded locates the best cached copy across one or more ForwardedRefs.
+func (c *Cache) FindForwarded(refs []ForwardedRef, size Size) (Location, bool) {
+	locs := c.FindAllForwarded(refs, size)
+	if len(locs) == 0 {
+		return Location{}, false
+	}
+	return locs[0], true
+}
+
+// FindAllForwarded lists every cached copy across refs in variant preference
+// order (preferred tiers across all refs before thumbnail fallbacks).
+func (c *Cache) FindAllForwarded(refs []ForwardedRef, size Size) []Location {
+	if c == nil || len(refs) == 0 {
+		return nil
+	}
+	var out []Location
+	seen := map[string]bool{}
+	for _, tier := range forwardedTiers(size) {
+		for _, ref := range refs {
+			if !isValidForwardedSlot(ref.Slot) {
+				continue
+			}
+			for _, loc := range c.findForwardedInTierAll(ref, tier) {
+				if !seen[loc.Path] {
+					seen[loc.Path] = true
+					out = append(out, loc)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// FindForwardedRef locates the cached file for one embedded forwarded-record
+// image under `<month>/Rec/<record>/Img/<slot>[_t]`.
+func (c *Cache) FindForwardedRef(ref ForwardedRef, size Size) (Location, bool) {
+	return c.FindForwarded([]ForwardedRef{ref}, size)
+}
+
+func (c *Cache) findAllForwardedByID(id string, size Size) ([]Location, error) {
+	if c.forwardedLoader == nil {
+		return nil, nil
+	}
+	c.forwardedOnce.Do(func() {
+		c.forwardedRefs, c.forwardedErr = c.forwardedLoader()
+	})
+	if c.forwardedErr != nil {
+		return nil, c.forwardedErr
+	}
+	return c.FindAllForwarded(c.forwardedRefs[id], size), nil
+}
+
+type forwardedTier struct {
+	suffixes []string
+	variant  string
+	isThumb  bool
+}
+
+func forwardedTiers(size Size) []forwardedTier {
+	if size == Preview {
+		return []forwardedTier{
+			{suffixes: []string{"", ".dat"}, variant: "original", isThumb: false},
+			{suffixes: []string{"_t", "_t.dat"}, variant: "thumbnail", isThumb: true},
+			{suffixes: []string{"_h", "_h.dat"}, variant: "original", isThumb: false},
+		}
+	}
+	return []forwardedTier{
+		{suffixes: []string{"_h", "_h.dat", "", ".dat"}, variant: "original", isThumb: false},
+		{suffixes: []string{"_t", "_t.dat"}, variant: "thumbnail", isThumb: true},
+	}
+}
+
+func (c *Cache) findForwardedInTierAll(ref ForwardedRef, tier forwardedTier) []Location {
+	months := c.orderedAttachMonths(ref.Month)
+	if len(months) == 0 {
+		return nil
+	}
+
+	var out []Location
+	if dir := safeRecordDir(ref.RecordDir); dir != "" {
+		for _, m := range months {
+			imgDir := filepath.Join(m, "Rec", dir, "Img")
+			for _, suf := range tier.suffixes {
+				if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
+					out = append(out, Location{Path: p, Variant: tier.variant})
+				}
+			}
+		}
+		return out
+	}
+
+	if ref.LocalID > 0 {
+		prefix := strconv.FormatInt(ref.LocalID, 10) + "_"
+		for _, m := range months {
+			recRoot := filepath.Join(m, "Rec")
+			entries, err := os.ReadDir(recRoot)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+					continue
+				}
+				imgDir := filepath.Join(recRoot, e.Name(), "Img")
+				for _, suf := range tier.suffixes {
+					if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
+						out = append(out, Location{Path: p, Variant: tier.variant})
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	wantSize := ref.DataSize
+	siblingSize := ref.ThumbSize
+	siblingSuffixes := []string{"_t", "_t.dat"}
+	if tier.isThumb {
+		wantSize = ref.ThumbSize
+		siblingSize = ref.DataSize
+		siblingSuffixes = []string{"_h", "_h.dat", "", ".dat"}
+	}
+	if wantSize == 0 {
+		return nil
+	}
+	for _, m := range months {
+		recRoot := filepath.Join(m, "Rec")
+		entries, err := os.ReadDir(recRoot)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			imgDir := filepath.Join(recRoot, e.Name(), "Img")
+			for _, suf := range tier.suffixes {
+				p := filepath.Join(imgDir, ref.Slot+suf)
+				if sz, ok := cachedPayloadSize(p); !ok || sz != wantSize {
+					continue
+				}
+				if siblingSize > 0 && !siblingPayloadMatches(imgDir, ref.Slot, siblingSuffixes, siblingSize) {
+					continue
+				}
+				out = append(out, Location{Path: p, Variant: tier.variant})
+			}
+		}
+	}
+	return out
+}
+
+func siblingPayloadMatches(imgDir, slot string, suffixes []string, wantSize uint64) bool {
+	for _, suf := range suffixes {
+		p := filepath.Join(imgDir, slot+suf)
+		if !isFile(p) {
+			continue
+		}
+		sz, ok := cachedPayloadSize(p)
+		return ok && sz == wantSize
+	}
+	return true
+}
+
+// cachedPayloadSize returns the decrypted byte size of a V2 cache file (from
+// its 15-byte header and file length alone), or the raw file size for plain
+// files.
+func cachedPayloadSize(path string) (uint64, bool) {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() < 0 {
+		return 0, false
+	}
+	total := st.Size()
+	head, err := readHead(path, v2HeaderLen)
+	if err != nil {
+		return 0, false
+	}
+	if len(head) == v2HeaderLen && IsV2(head) {
+		aesLen := int64(binary.LittleEndian.Uint32(head[6:10]))
+		xorLen := int64(binary.LittleEndian.Uint32(head[10:14]))
+		aesCipherLen := (aesLen/aes.BlockSize + 1) * aes.BlockSize
+		if aesLen%aes.BlockSize != 0 {
+			aesCipherLen = (aesLen + aes.BlockSize - 1) / aes.BlockSize * aes.BlockSize
+		}
+		bodyStart := int64(v2HeaderLen) + aesCipherLen
+		if bodyStart > total || xorLen > total-bodyStart {
+			return 0, false
+		}
+		return uint64(aesLen + (total - bodyStart)), true
+	}
+	return uint64(total), true
+}
+
+func (c *Cache) orderedAttachMonths(preferMonth string) []string {
+	if !isMonthName(preferMonth) || len(c.attachMonths) <= 1 {
+		return c.attachMonths
+	}
+	out := make([]string, 0, len(c.attachMonths))
+	for _, m := range c.attachMonths {
+		if filepath.Base(m) == preferMonth {
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return c.attachMonths
+	}
+	for _, m := range c.attachMonths {
+		if filepath.Base(m) != preferMonth {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func isValidForwardedSlot(slot string) bool {
+	if slot == "" || slot[0] == '_' || slot[len(slot)-1] == '_' {
+		return false
+	}
+	prevUnderscore := false
+	for i := 0; i < len(slot); i++ {
+		c := slot[i]
+		switch {
+		case c >= '0' && c <= '9':
+			prevUnderscore = false
+		case c == '_':
+			if prevUnderscore {
+				return false
+			}
+			prevUnderscore = true
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func safeRecordDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || dir == "." || dir == ".." {
+		return ""
+	}
+	for i := 0; i < len(dir); i++ {
+		switch dir[i] {
+		case '/', '\\', ':', 0:
+			return ""
+		}
+	}
+	return dir
 }
 
 // Load returns the image cached under id as JPEG, PNG, GIF or WebP,
-// decrypting V2 files and converting WXGF pictures. Errors: ErrNotCached
-// when absent, otherwise a description of why the copy cannot be read.
+// decrypting V2 files, converting WXGF pictures, and falling back to lower-tier
+// variants when a preferred copy is corrupt. Errors: ErrNotCached when absent,
+// otherwise a description of why no cached copy could be decoded.
 func (c *Cache) Load(id string, size Size) (CachedImage, error) {
-	loc, err := c.Find(id, size)
+	locs, err := c.FindAll(id, size)
 	if err != nil {
 		return CachedImage{}, err
 	}
+	samples := make([]string, len(locs))
+	for i, loc := range locs {
+		samples[i] = loc.Path
+	}
+	var firstErr error
+	for _, loc := range locs {
+		img, err := c.loadLocation(loc, samples)
+		if err == nil {
+			return img, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return CachedImage{}, firstErr
+}
+
+func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error) {
 	data, err := os.ReadFile(loc.Path)
 	if err != nil {
 		return CachedImage{}, fmt.Errorf("cannot read cached file: %w", err)
 	}
 	f := Classify(data)
 	if f.Kind == V2 {
-		keys, err := c.mediaKeys(loc.Path)
+		keys, err := c.mediaKeys(samples)
 		if err != nil {
 			return CachedImage{}, fmt.Errorf("cannot derive media keys: %w", err)
 		}
@@ -218,13 +564,19 @@ func (c *Cache) Load(id string, size Size) (CachedImage, error) {
 	return CachedImage{MIME: mime, Ext: f.Ext, Data: data, Variant: loc.Variant}, nil
 }
 
-// mediaKeys derives keys once per cache, verified against the first V2 file
-// loaded.
-func (c *Cache) mediaKeys(sample string) (Keys, error) {
-	c.keysOnce.Do(func() {
-		c.keys, c.keysErr = FindKeys(c.env, c.base, []string{sample})
-	})
-	return c.keys, c.keysErr
+// mediaKeys derives and caches keys once a valid V2 sample verifies them.
+func (c *Cache) mediaKeys(samples []string) (Keys, error) {
+	c.keysMu.Lock()
+	defer c.keysMu.Unlock()
+	if c.hasKeys {
+		return c.keys, nil
+	}
+	keys, err := FindKeys(c.env, c.base, samples)
+	if err != nil {
+		return Keys{}, err
+	}
+	c.keys, c.hasKeys = keys, true
+	return keys, nil
 }
 
 type candidate struct {

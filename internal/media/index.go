@@ -30,7 +30,7 @@ type indexedFile struct {
 	path      string
 	lowerName string
 	lowerStem string
-	isThumb   bool
+	rank      int // 2 = original (_h), 1 = standard, 0 = thumbnail (_t / thumb / .pic_thm)
 	// size+1 once read, 0 before. Only files that compete for one key need
 	// it, and statting every cached file dominated the directory walk.
 	size atomic.Int64
@@ -48,18 +48,19 @@ func (f *indexedFile) len() int64 {
 	return n
 }
 
-// better prefers a non-thumbnail, then the larger file.
+// better prefers higher-resolution variants (_h > standard > thumbnail), then
+// larger files within the same variant tier.
 func (f *indexedFile) better(than *indexedFile) bool {
-	if f.isThumb != than.isThumb {
-		return !f.isThumb
+	if f.rank != than.rank {
+		return f.rank > than.rank
 	}
 	return f.len() > than.len()
 }
 
 type categoryIndex struct {
 	files       []*indexedFile
-	exactNames  map[string]int
-	exactStems  map[string]int
+	exactNames  map[string][]int
+	exactStems  map[string][]int
 	sortedNames []int // indices into files, by lowerName
 }
 
@@ -92,29 +93,39 @@ func LoadIndex(base, sessionID string, categories []Category, jobs int) *Index {
 	return idx
 }
 
-// Find returns the best cached file for identifier in category: an exact
-// name or stem match, then the identifier's own stem, then a name prefix,
-// then a name substring, all case-insensitive. Among candidates it prefers
-// non-thumbnails, then larger files. It reports false when nothing matches
-// or the winner is no longer a regular file. Safe for concurrent use.
+// Find returns the best cached file for identifier in category.
 func (idx *Index) Find(category Category, identifier string) (string, bool) {
-	c := idx.categories[category]
-	if c == nil {
+	all := idx.FindAll(category, identifier)
+	if len(all) == 0 {
 		return "", false
 	}
-	return c.find(identifier)
+	return all[0], true
+}
+
+// FindAll returns every matching cached file for identifier in category,
+// ordered from best variant (`_h` > standard > thumbnail, then larger size)
+// down to fallback copies.
+func (idx *Index) FindAll(category Category, identifier string) []string {
+	if idx == nil {
+		return nil
+	}
+	c := idx.categories[category]
+	if c == nil {
+		return nil
+	}
+	return c.findAll(category, identifier)
 }
 
 func newCategoryIndex(files []*indexedFile) *categoryIndex {
 	c := &categoryIndex{
 		files:       files,
-		exactNames:  map[string]int{},
-		exactStems:  map[string]int{},
+		exactNames:  map[string][]int{},
+		exactStems:  map[string][]int{},
 		sortedNames: make([]int, len(files)),
 	}
 	for i, f := range files {
-		c.insertBest(c.exactNames, f.lowerName, i)
-		c.insertBest(c.exactStems, f.lowerStem, i)
+		c.exactNames[f.lowerName] = append(c.exactNames[f.lowerName], i)
+		c.exactStems[f.lowerStem] = append(c.exactStems[f.lowerStem], i)
 		c.sortedNames[i] = i
 	}
 	slices.SortStableFunc(c.sortedNames, func(a, b int) int {
@@ -123,43 +134,42 @@ func newCategoryIndex(files []*indexedFile) *categoryIndex {
 	return c
 }
 
-func (c *categoryIndex) insertBest(m map[string]int, key string, i int) {
-	if cur, ok := m[key]; !ok || c.files[i].better(c.files[cur]) {
-		m[key] = i
-	}
-}
-
-func (c *categoryIndex) find(identifier string) (string, bool) {
+func (c *categoryIndex) findAll(category Category, identifier string) []string {
 	lower := strings.ToLower(strings.TrimSpace(identifier))
 	if lower == "" {
-		return "", false
+		return nil
 	}
-	if p, ok := c.findExact(lower); ok {
-		return p, true
+	_, wantExt := splitName(lower)
+	requireExt := category == File && wantExt != ""
+
+	if out := c.rankCandidates(c.exactMatches(lower, category != File), wantExt, requireExt); len(out) > 0 {
+		return out
 	}
-	if stem := pathStem(lower); stem != "" && stem != lower {
-		if p, ok := c.findExact(stem); ok {
-			return p, true
+	if !requireExt {
+		if stem := pathStem(lower); stem != "" && stem != lower {
+			if out := c.rankCandidates(c.exactMatches(stem, category != File), "", false); len(out) > 0 {
+				return out
+			}
 		}
 	}
-	if p, ok := c.findPrefix(lower); ok {
-		return p, true
+	if out := c.rankCandidates(c.prefixMatches(lower), wantExt, requireExt); len(out) > 0 {
+		return out
 	}
-	return c.findContains(lower)
+	return c.rankCandidates(c.containsMatches(lower), wantExt, requireExt)
 }
 
-func (c *categoryIndex) findExact(needle string) (string, bool) {
+func (c *categoryIndex) exactMatches(needle string, includeImageVariants bool) []int {
 	var cands []int
-	if i, ok := c.exactNames[needle]; ok {
-		cands = append(cands, i)
+	cands = append(cands, c.exactNames[needle]...)
+	cands = append(cands, c.exactStems[needle]...)
+	if includeImageVariants {
+		cands = append(cands, c.exactStems[needle+"_h"]...)
+		cands = append(cands, c.exactStems[needle+"_t"]...)
 	}
-	if i, ok := c.exactStems[needle]; ok {
-		cands = append(cands, i)
-	}
-	return c.best(cands)
+	return cands
 }
 
-func (c *categoryIndex) findPrefix(needle string) (string, bool) {
+func (c *categoryIndex) prefixMatches(needle string) []int {
 	start, _ := slices.BinarySearchFunc(c.sortedNames, needle, func(i int, n string) int {
 		return strings.Compare(c.files[i].lowerName, n)
 	})
@@ -170,33 +180,60 @@ func (c *categoryIndex) findPrefix(needle string) (string, bool) {
 		}
 		cands = append(cands, i)
 	}
-	return c.best(cands)
+	return cands
 }
 
-func (c *categoryIndex) findContains(needle string) (string, bool) {
+func (c *categoryIndex) containsMatches(needle string) []int {
 	var cands []int
 	for i, f := range c.files {
 		if strings.Contains(f.lowerName, needle) {
 			cands = append(cands, i)
 		}
 	}
-	return c.best(cands)
+	return cands
 }
 
-// best picks the first candidate no later one beats. Only the winner is
-// checked to still be a file, as in the Rust index.
-func (c *categoryIndex) best(cands []int) (string, bool) {
+func (c *categoryIndex) rankCandidates(cands []int, wantExt string, requireExt bool) []string {
 	if len(cands) == 0 {
-		return "", false
+		return nil
 	}
-	win := cands[0]
-	for _, i := range cands[1:] {
-		if c.files[i].better(c.files[win]) {
-			win = i
+	seenIdx := make(map[int]bool, len(cands))
+	filtered := make([]int, 0, len(cands))
+	for _, idx := range cands {
+		if seenIdx[idx] {
+			continue
+		}
+		seenIdx[idx] = true
+		if requireExt {
+			if _, ext := splitName(c.files[idx].lowerName); ext != wantExt {
+				continue
+			}
+		}
+		filtered = append(filtered, idx)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(filtered, func(a, b int) int {
+		fa, fb := c.files[a], c.files[b]
+		if fa.better(fb) {
+			return -1
+		}
+		if fb.better(fa) {
+			return 1
+		}
+		return 0
+	})
+	var out []string
+	seenPath := map[string]bool{}
+	for _, idx := range filtered {
+		p := c.files[idx].path
+		if !seenPath[p] && isFile(p) {
+			seenPath[p] = true
+			out = append(out, p)
 		}
 	}
-	p := c.files[win].path
-	return p, isFile(p)
+	return out
 }
 
 // pathStem is Rust's Path::file_stem of an identifier: the last path
@@ -296,7 +333,13 @@ func walkNamedMediaDirs(root string, names []string, category Category, excludeT
 			}
 			return nil
 		}
-		if path == root || !entry.IsDir() || !hasDirectoryName(entry.Name(), names) {
+		if path == root || !entry.IsDir() {
+			return nil
+		}
+		if strings.EqualFold(entry.Name(), "Rec") {
+			return filepath.SkipDir
+		}
+		if !hasDirectoryName(entry.Name(), names) {
 			return nil
 		}
 		if excludeThumbnails && strings.EqualFold(filepath.Base(filepath.Dir(path)), "Thumb") {
@@ -360,6 +403,9 @@ func walkAttachFileDirs(dir string, dirs *[]dirSpec) {
 		if !isDirectory {
 			continue
 		}
+		if strings.EqualFold(e.Name(), "Rec") {
+			continue
+		}
 		if e.Name() == "F" {
 			*dirs = append(*dirs, dirSpec{p, File})
 		} else {
@@ -390,13 +436,19 @@ func scanFiles(dir string, files *[]*indexedFile) {
 			path:      p,
 			lowerName: lower,
 			lowerStem: stem,
-			isThumb:   isThumbName(lower),
+			rank:      variantRank(lower, stem),
 		})
 	}
 }
 
-func isThumbName(lower string) bool {
-	return strings.Contains(lower, ".pic_thm") || strings.Contains(lower, "thumb")
+func variantRank(lowerName, lowerStem string) int {
+	if strings.Contains(lowerName, ".pic_thm") || strings.Contains(lowerName, "thumb") || strings.HasSuffix(lowerStem, "_t") {
+		return 0
+	}
+	if strings.HasSuffix(lowerStem, "_h") {
+		return 2
+	}
+	return 1
 }
 
 func md5Hex(s string) string {

@@ -17,6 +17,17 @@ func WriteJSON(w io.Writer, data any) error {
 	return writeJSONLine(w, map[string]any{"success": true, "data": data})
 }
 
+// WriteJSONResult writes a JSON envelope with explicit success state, data,
+// and optional top-level error string (used when batch operations fail partially
+// or completely while still returning per-item structured details).
+func WriteJSONResult(w io.Writer, success bool, data any, errMsg string) error {
+	env := map[string]any{"success": success, "data": data}
+	if errMsg != "" {
+		env["error"] = errMsg
+	}
+	return writeJSONLine(w, env)
+}
+
 // WriteJSONError writes `{"success":false,"error":msg}` as a single JSON line.
 func WriteJSONError(w io.Writer, msg string) error {
 	return writeJSONLine(w, map[string]any{"success": false, "error": msg})

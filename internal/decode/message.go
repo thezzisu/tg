@@ -886,16 +886,247 @@ func decodeEmbeddedHistoryText(value string, ctx Ctx, depth int) string {
 }
 
 func chatHistoryImageTag(itemXML string) string {
+	return ImageTag(chatHistoryImageID(itemXML))
+}
+
+func chatHistoryImageID(itemXML string) string {
 	if id, ok := ExtractXMLTag(itemXML, "fullmd5"); ok {
-		return ImageTag(id)
+		if id = trimSpace(StripCDATA(id)); id != "" {
+			return id
+		}
 	}
 	if id, ok := ExtractXMLTag(itemXML, "thumbfullmd5"); ok {
-		return ImageTag(id)
+		if id = trimSpace(StripCDATA(id)); id != "" {
+			return id
+		}
 	}
 	if id, ok := ExtractXMLAttr(itemXML, "dataid"); ok {
-		return ImageTag(id)
+		return trimSpace(id)
 	}
-	return ImageTag("")
+	return ""
+}
+
+// ForwardedImage is an image item embedded in a forwarded chat-history record
+// (`appmsg` type 19), paired with its positional slot under `Rec/<dir>/Img/`.
+type ForwardedImage struct {
+	ID        string
+	Slot      string
+	DataSize  uint64
+	ThumbSize uint64
+}
+
+// ForwardedFile is a file item (`datatype="8"`) embedded in a forwarded
+// chat-history record (`appmsg` type 19), paired with its positional slot
+// under `Rec/<dir>/F/<Slot>/`.
+type ForwardedFile struct {
+	Title    string
+	Ext      string
+	MD5      string
+	Slot     string
+	DataSize uint64
+}
+
+// ExtractForwardedImages returns every embedded image item in a forwarded
+// chat-history message, in datalist order, with its zero-based slot path
+// ("0", "2", "1_0" for nested records, and so on).
+func ExtractForwardedImages(localType int64, rawBody string) []ForwardedImage {
+	record, ok := forwardedRecordXML(localType, rawBody)
+	if !ok {
+		return nil
+	}
+	var out []ForwardedImage
+	walkForwardedItems(record, "", 0, func(slot, itemXML string, datatype int64) {
+		if datatype != 2 {
+			return
+		}
+		id := chatHistoryImageID(itemXML)
+		if id == "" {
+			return
+		}
+		out = append(out, ForwardedImage{
+			ID:        id,
+			Slot:      slot,
+			DataSize:  tagUint64(itemXML, "datasize"),
+			ThumbSize: tagUint64(itemXML, "thumbsize"),
+		})
+	})
+	return out
+}
+
+// ExtractForwardedFiles returns every embedded file attachment (`datatype="8"`)
+// in a forwarded chat-history message, in datalist order, with its zero-based
+// slot path.
+func ExtractForwardedFiles(localType int64, rawBody string) []ForwardedFile {
+	record, ok := forwardedRecordXML(localType, rawBody)
+	if !ok {
+		return nil
+	}
+	var out []ForwardedFile
+	walkForwardedItems(record, "", 0, func(slot, itemXML string, datatype int64) {
+		if datatype != 8 {
+			return
+		}
+		title, ok := ExtractXMLTag(itemXML, "datatitle")
+		if !ok {
+			title, _ = ExtractXMLTag(itemXML, "title")
+		}
+		title = trimSpace(StripCDATA(title))
+		ext, _ := ExtractXMLTag(itemXML, "datafmt")
+		ext = strings.ToLower(strings.TrimLeft(trimSpace(StripCDATA(ext)), "."))
+		md5Hex, _ := ExtractXMLTag(itemXML, "fullmd5")
+		md5Hex = strings.ToLower(trimSpace(StripCDATA(md5Hex)))
+		if title == "" && ext == "" && md5Hex == "" {
+			return
+		}
+		out = append(out, ForwardedFile{
+			Title:    title,
+			Ext:      ext,
+			MD5:      md5Hex,
+			Slot:     slot,
+			DataSize: tagUint64(itemXML, "datasize"),
+		})
+	})
+	return out
+}
+
+func forwardedRecordHasMedia(localType int64, rawBody, want string) bool {
+	record, ok := forwardedRecordXML(localType, rawBody)
+	if !ok {
+		return false
+	}
+	found := false
+	walkForwardedItems(record, "", 0, func(_, _ string, datatype int64) {
+		if found {
+			return
+		}
+		var kind string
+		switch datatype {
+		case 2:
+			kind = "image"
+		case 3:
+			kind = "voice"
+		case 4, 15:
+			kind = "video"
+		case 8:
+			kind = "file"
+		case 37:
+			kind = "sticker"
+		}
+		if kind == want {
+			found = true
+		}
+	})
+	return found
+}
+
+func forwardedRecordXML(localType int64, rawBody string) (string, bool) {
+	t := TypeOf(localType)
+	if t == TypeSystem || t == TypeRevoke || t.isMedia() || rawBody == "" || !strings.Contains(rawBody, "<recorditem") {
+		return "", false
+	}
+	_, clean := ParseSenderPrefix(rawBody)
+	var appXML string
+	switch t {
+	case TypeLink:
+		appXML = clean
+	case TypeMail, TypeContactCard, TypeLocation, TypeCall, TypeFile, TypeExternalCard, TypeMusic, TypeRedEnvelope, TypeTransfer:
+		return "", false
+	default:
+		var ok bool
+		appXML, ok = extractInternalAppMsgXML(clean)
+		if !ok {
+			return "", false
+		}
+	}
+	if !strings.HasPrefix(trimStart(appXML), "<") || IsPatAppMessage(appXML) || appMessageType(appXML) != 19 {
+		return "", false
+	}
+	record, ok := ExtractXMLElement(appXML, "recorditem")
+	if !ok {
+		return "", false
+	}
+	return StripCDATA(record), true
+}
+
+func extractInternalAppMsgXML(content string) (string, bool) {
+	check := func(fragment string) (string, bool) {
+		fragment = trimStart(stripDisplayPrefix(fragment))
+		xml := fragment
+		if strings.HasPrefix(fragment, "<?xml") {
+			start := strings.Index(fragment, "<msg")
+			if start < 0 {
+				return "", false
+			}
+			xml = fragment[start:]
+		}
+		if strings.HasPrefix(xml, "<msg") && strings.Contains(xml, "<appmsg") {
+			return xml, true
+		}
+		return "", false
+	}
+	if xml, ok := check(content); ok {
+		return xml, true
+	}
+	start := findInternalXMLStart(content)
+	if start < 0 {
+		return "", false
+	}
+	return check(content[start:])
+}
+
+func walkForwardedItems(record, prefix string, depth int, visit func(slot, itemXML string, datatype int64)) {
+	rest := record
+	if list, ok := FindXMLElement(record, "datalist"); ok {
+		rest = list.Body(record)
+	}
+	for index := 0; ; index++ {
+		e, ok := FindXMLElement(rest, "dataitem")
+		if !ok {
+			return
+		}
+		itemXML := rest[e.Start:e.End]
+		rest = rest[e.End:]
+
+		slot := strconv.Itoa(index)
+		if prefix != "" {
+			slot = prefix + "_" + slot
+		}
+
+		nested, hasNested := FindXMLElement(itemXML, "recordxml")
+		if !hasNested {
+			nested, hasNested = FindXMLElement(itemXML, "recorditem")
+		}
+		if hasNested {
+			if depth < maxChatHistoryDepth {
+				walkForwardedItems(StripCDATA(nested.Body(itemXML)), slot, depth+1, visit)
+			}
+			continue
+		}
+		if desc, ok := ExtractXMLTag(itemXML, "datadesc"); ok {
+			if depth < maxChatHistoryDepth && strings.Contains(desc, "<recordinfo") {
+				walkForwardedItems(desc, slot, depth+1, visit)
+			}
+			continue
+		}
+		s, ok := ExtractXMLAttr(itemXML, "datatype")
+		if !ok {
+			continue
+		}
+		datatype, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			continue
+		}
+		visit(slot, itemXML, datatype)
+	}
+}
+
+func tagUint64(xml, tag string) uint64 {
+	v, ok := ExtractXMLTag(xml, tag)
+	if !ok {
+		return 0
+	}
+	n, _ := parseUint(StripCDATA(v), 64)
+	return n
 }
 
 func fallbackTagWithTitle(label, title string) string {

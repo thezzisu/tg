@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/thezzisu/tg/v2/internal/contacts"
+	"github.com/thezzisu/tg/v2/internal/decode"
 	"github.com/thezzisu/tg/v2/internal/env"
 	"github.com/thezzisu/tg/v2/internal/msgdb"
 	"github.com/thezzisu/tg/v2/internal/resolve"
@@ -38,8 +39,8 @@ type Report struct {
 	Username    string
 	DisplayName string
 	Messages    int
-	// Media holds every media outcome in index order: cached media first,
-	// then voice. Only Written outcomes produced a file.
+	// Media holds every media/attachment outcome: cached media & missing/ambiguous
+	// attachments first, then voice outcomes. Only MediaWritten outcomes wrote a file.
 	Media []MediaOutcome
 	Files []ArchiveFile
 }
@@ -53,8 +54,10 @@ type message struct {
 	TypeName  string `json:"type_name"`
 	Content   string `json:"content"`
 
-	rawBody string
-	packed  []byte
+	localID   int64
+	rawBody   string
+	packed    []byte
+	recordDir string
 }
 
 // Run exports one chat. It fails without creating OutputDir when the chat
@@ -77,16 +80,17 @@ func Run(st *store.Store, o Options) (Report, error) {
 		return Report{}, err
 	}
 	r := Report{Username: ref.Username, DisplayName: book.Display(ref.Username, contacts.PersonalRemark)}
+	account := st.AccountUsername()
 
 	// The cache layout does not depend on the messages, so it is found and
 	// indexed while they are read.
 	sources := make(chan mediaSources, 1)
-	go func() { sources <- findMediaSources(o.Env, ref.Username, o.Jobs) }()
+	go func() { sources <- findMediaSources(o.Env, st.Root, account, ref.Username, o.Jobs) }()
 
 	chat := resolve.Chat{
 		Session:     ref,
 		DisplayName: r.DisplayName,
-		Account:     st.AccountUsername(),
+		Account:     account,
 		Names:       contacts.Names{Book: book, Mode: contacts.PersonalRemark},
 		Loc:         o.Env.Loc,
 	}
@@ -115,16 +119,22 @@ func Run(st *store.Store, o Options) (Report, error) {
 		files, err := writeArchive(o.OutputDir, ref.Username, r.DisplayName, msgs)
 		done <- written{files, err}
 	}()
-	jobs := planMedia(msgs, src, ref.Username, o.Jobs)
+	plan := planMedia(msgs, src, ref.Username)
 	w := <-done
 	if w.err != nil {
 		return Report{}, w.err
 	}
 	r.Files = w.files
 
+	// Clean any stale media/ subdirectory from an earlier export into the same
+	// OutputDir while preserving user files placed elsewhere in OutputDir.
 	mediaDir := filepath.Join(o.OutputDir, "media")
-	r.Media = exportMedia(o.Env, src, jobs, mediaDir, ref.Username, o.Jobs)
-	voices, err := exportVoices(o.Env, st, ref.Username, mediaDir, len(jobs)+1)
+	if err := os.RemoveAll(mediaDir); err != nil {
+		return Report{}, fmt.Errorf("Cannot clean media dir: %w", err)
+	}
+
+	r.Media = exportMedia(o.Env, src, plan, mediaDir, ref.Username, o.Jobs)
+	voices, err := exportVoices(o.Env, st, ref.Username, mediaDir, len(plan.jobs)+1, msgs)
 	if err != nil {
 		return Report{}, err
 	}
@@ -141,7 +151,18 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 		return nil, err
 	}
 	msgs := make([]message, len(rows.Rows))
+	var missingRecordLocalIDs []int64
 	for i, row := range rows.Rows {
+		var localID int64
+		if row.HasLocalID {
+			localID = row.LocalID
+		}
+		recordDir := decode.ExtractRecordDir(row.Packed)
+		if recordDir == "" && localID > 0 &&
+			(len(decode.ExtractForwardedImages(row.LocalType, row.Body)) > 0 ||
+				len(decode.ExtractForwardedFiles(row.LocalType, row.Body)) > 0) {
+			missingRecordLocalIDs = append(missingRecordLocalIDs, localID)
+		}
 		// The archive shows voice messages without their [voice:id] tag;
 		// voice files are named by local id instead.
 		row.HasLocalID = false
@@ -153,8 +174,19 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 			Type:      row.LocalType,
 			TypeName:  m.Type.Label(),
 			Content:   m.Content,
+			localID:   localID,
 			rawBody:   row.Body,
 			packed:    row.Packed,
+			recordDir: recordDir,
+		}
+	}
+	if len(missingRecordLocalIDs) > 0 {
+		if fallback := msgdb.LoadResourceRecordDirs(st, chat.Session.Username, missingRecordLocalIDs); len(fallback) > 0 {
+			for i := range msgs {
+				if msgs[i].recordDir == "" && msgs[i].localID > 0 {
+					msgs[i].recordDir = fallback[msgs[i].localID]
+				}
+			}
 		}
 	}
 	return msgs, nil

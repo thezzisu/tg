@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/thezzisu/tg/v2/internal/decode"
 	"github.com/thezzisu/tg/v2/internal/env"
 	"github.com/thezzisu/tg/v2/internal/media"
+	"github.com/thezzisu/tg/v2/internal/msgdb"
 	"github.com/thezzisu/tg/v2/internal/render"
 	"github.com/thezzisu/tg/v2/internal/resolve"
 )
@@ -33,10 +35,36 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 	if err != nil {
 		return err
 	}
-	cache, err := media.OpenCache(e, ref.Username, "")
+	cache, err := media.OpenCacheForAccount(e, st.Root, st.AccountUsername(), ref.Username, "")
 	if err != nil {
 		return err
 	}
+	loc := e.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+	cache.SetForwardedLoader(func() (map[string][]media.ForwardedRef, error) {
+		records, err := msgdb.ReadForwardedImages(st, ref.Username, int(src.jobs))
+		if err != nil {
+			return nil, err
+		}
+		refs := map[string][]media.ForwardedRef{}
+		for _, rec := range records {
+			month := ""
+			if rec.CreateTime > 0 {
+				month = time.Unix(rec.CreateTime, 0).In(loc).Format("2006-01")
+			}
+			refs[rec.Image.ID] = append(refs[rec.Image.ID], media.ForwardedRef{
+				RecordDir: rec.RecordDir,
+				LocalID:   rec.LocalID,
+				Month:     month,
+				Slot:      rec.Image.Slot,
+				DataSize:  rec.Image.DataSize,
+				ThumbSize: rec.Image.ThumbSize,
+			})
+		}
+		return refs, nil
+	})
 	dir := output
 	if dir == "" {
 		dir = media.DefaultOutputDir(e)
@@ -54,7 +82,7 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 		if err != nil {
 			unavailable++
 			if jsonMode {
-				items[i] = map[string]any{"id": id, "saved": false, "error": err.Error()}
+				items[i] = map[string]any{"id": id, "saved": false, "status": "failed", "error": err.Error()}
 			} else {
 				fmt.Fprintf(bw, "%s  unavailable: %v\n", id, err)
 			}
@@ -62,7 +90,10 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 		}
 		size := decode.FormatFileSize(uint64(len(img.Data)))
 		if jsonMode {
-			items[i] = map[string]any{"id": id, "saved": true, "variant": img.Variant, "bytes": len(img.Data), "size": size, "path": path}
+			items[i] = map[string]any{
+				"id": id, "saved": true, "status": "saved",
+				"variant": img.Variant, "bytes": len(img.Data), "size": size, "path": path,
+			}
 			continue
 		}
 		fmt.Fprintf(bw, "%s  %s  %s  %s\n", id, img.Variant, size, path)
@@ -71,11 +102,27 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 		}
 	}
 	if jsonMode {
-		payload := map[string]any{"session": ref.Username, "items": items}
+		saved := len(ids) - unavailable
+		status := "complete"
+		switch {
+		case unavailable == 0:
+			status = "complete"
+		case saved > 0:
+			status = "partial"
+		default:
+			status = "failed"
+		}
+		payload := map[string]any{
+			"status":      status,
+			"session":     ref.Username,
+			"saved":       saved,
+			"unavailable": unavailable,
+			"items":       items,
+		}
 		if unavailable > 0 {
-			payload["unavailable"] = unavailable
-			payload["error"] = fmt.Sprintf("%d of %d media ids could not be saved", unavailable, len(ids))
-			_ = render.WriteJSON(os.Stdout, payload)
+			errMsg := fmt.Sprintf("%d of %d media ids could not be saved", unavailable, len(ids))
+			payload["error"] = errMsg
+			_ = render.WriteJSONResult(os.Stdout, false, payload, errMsg)
 			return errSilentExit
 		}
 		return render.WriteJSON(os.Stdout, payload)

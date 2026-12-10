@@ -22,20 +22,79 @@ func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode boo
 		return err
 	}
 	if jsonMode {
-		var mediaFiles []map[string]any
+		mediaItems := make([]map[string]any, 0, len(r.Media))
+		writtenCount, unavailableCount := 0, 0
 		for _, m := range r.Media {
-			if m.Kind == export.MediaWritten {
-				mediaFiles = append(mediaFiles, map[string]any{"index": m.Index, "name": filepath.Base(m.Path), "path": m.Path})
+			item := map[string]any{
+				"status":   m.Kind.StatusString(),
+				"category": m.Category,
 			}
+			if m.MessageIndex >= 0 {
+				item["message_index"] = m.MessageIndex
+			}
+			if m.LocalID > 0 {
+				item["local_id"] = m.LocalID
+			}
+			if m.Timestamp > 0 {
+				item["timestamp"] = m.Timestamp
+			}
+			if m.ForwardedSlot != "" {
+				item["forwarded_slot"] = m.ForwardedSlot
+			}
+			if m.MediaID != "" {
+				item["media_id"] = m.MediaID
+			}
+			if m.OriginalName != "" {
+				item["original_name"] = m.OriginalName
+			}
+			if m.Kind == export.MediaWritten {
+				writtenCount++
+				item["index"] = m.Index
+				item["name"] = filepath.Base(m.Path)
+				item["path"] = m.Path
+			} else {
+				unavailableCount++
+				if m.Index > 0 {
+					item["index"] = m.Index
+				}
+				if m.Err != nil {
+					item["error"] = m.Err.Error()
+				}
+			}
+			mediaItems = append(mediaItems, item)
 		}
+
+		status := "complete"
+		if unavailableCount > 0 {
+			status = "partial"
+		}
+		mediaStatus := "none"
+		switch {
+		case len(r.Media) == 0:
+			mediaStatus = "none"
+		case unavailableCount == 0:
+			mediaStatus = "complete"
+		case writtenCount > 0:
+			mediaStatus = "partial"
+		default:
+			mediaStatus = "failed"
+		}
+
 		files := make([]map[string]string, len(r.Files))
 		for i, f := range r.Files {
 			files[i] = map[string]string{"format": f.Format, "path": f.Path}
 		}
 		return render.WriteJSON(os.Stdout, map[string]any{
-			"username": r.Username, "display_name": r.DisplayName,
-			"messages": r.Messages, "media_count": len(mediaFiles),
-			"media": mediaFiles, "files": files,
+			"status":            status,
+			"media_status":      mediaStatus,
+			"username":          r.Username,
+			"display_name":      r.DisplayName,
+			"messages":          r.Messages,
+			"media_count":       writtenCount,
+			"media_total":       len(r.Media),
+			"media_unavailable": unavailableCount,
+			"media":             mediaItems,
+			"files":             files,
 		})
 	}
 

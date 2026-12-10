@@ -40,12 +40,31 @@ func FindKeys(e env.Env, base string, samples []string) (Keys, error) {
 		return Keys{}, fmt.Errorf("cannot determine clean account id from path: %s", base)
 	}
 	candidates := paths.KVCommCandidateDirsForAccount(e.Home, base)
+	var existing []string
+	var codes []uint64
+	var firstErr error
 	for _, dir := range candidates {
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
-			return SelectKeys(dir, account, samples)
+			existing = append(existing, dir)
+			if dc, err := kvcommCodes(dir); err == nil {
+				codes = append(codes, dc...)
+			} else if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
-	return Keys{}, fmt.Errorf("kvcomm directory not found at %s", strings.Join(candidates, ", "))
+	if len(existing) == 0 {
+		return Keys{}, fmt.Errorf("kvcomm directory not found at %s", strings.Join(candidates, ", "))
+	}
+	slices.Sort(codes)
+	codes = slices.Compact(codes)
+	if len(codes) == 0 {
+		if firstErr != nil {
+			return Keys{}, firstErr
+		}
+		return Keys{}, fmt.Errorf("no key_<code>_*.statistic file found in %s", strings.Join(existing, ", "))
+	}
+	return selectKeysFromCodes(codes, strings.Join(existing, ", "), account, samples)
 }
 
 // SelectKeys picks the kvcomm code whose derived key decrypts the samples.
@@ -61,6 +80,10 @@ func SelectKeys(kvcommDir, accountID string, samples []string) (Keys, error) {
 	if err != nil {
 		return Keys{}, err
 	}
+	return selectKeysFromCodes(codes, kvcommDir, accountID, samples)
+}
+
+func selectKeysFromCodes(codes []uint64, label, accountID string, samples []string) (Keys, error) {
 	heads, err := readV2Heads(samples)
 	if err != nil {
 		return Keys{}, err
@@ -85,7 +108,7 @@ func SelectKeys(kvcommDir, accountID string, samples []string) (Keys, error) {
 		}
 	}
 	if bestScore == 0 {
-		return Keys{}, fmt.Errorf("none of the %d media key codes in %s decrypts the cached media (%d V2 files checked)", len(codes), kvcommDir, len(heads))
+		return Keys{}, fmt.Errorf("none of the %d media key codes in %s decrypts the cached media (%d V2 files checked)", len(codes), label, len(heads))
 	}
 	return best, nil
 }

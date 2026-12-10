@@ -622,3 +622,95 @@ func TestHEVCBatchMatchesSingle(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheForwardedRecImages(t *testing.T) {
+	home := t.TempDir()
+	accountID := paths.AccountIDPrefix + "recuser"
+	accountDir := accountID + "_a1b2"
+	base := filepath.Join(paths.DocumentsAccountFilesDir(home), accountDir)
+	chatUser := paths.AccountIDPrefix + "friend"
+	chatHash := md5Hex(chatUser)
+
+	kvDirs := paths.KVCommCandidateDirsForAccount(home, base)
+	if len(kvDirs) == 0 {
+		t.Fatal("no kvcomm candidate directories")
+	}
+	if err := os.MkdirAll(kvDirs[0], 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const code uint64 = 1020215821
+	statFile := filepath.Join(kvDirs[0], fmt.Sprintf("key_%d_0_1_1700000000_1_3600_input.statistic", code))
+	if err := os.WriteFile(statFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	keys := KeysFor(code, accountID)
+	mainPlain := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x42}, 98257-4)...)
+	thumbPlain := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x24}, 4223-4)...)
+
+	mainV2 := v2File(keys, mainPlain[:1024], mainPlain[1024:90000], mainPlain[90000:])
+	thumbV2 := v2File(keys, thumbPlain[:1024], nil, thumbPlain[1024:])
+
+	recImgDir := filepath.Join(base, "msg", "attach", chatHash, "2026-04", "Rec", "dc35132fb20339e5", "Img")
+	if err := os.MkdirAll(recImgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainPath := writeSample(t, recImgDir, "2", mainV2)
+	thumbPath := writeSample(t, recImgDir, "2_t", thumbV2)
+	nestedThumbPath := writeSample(t, recImgDir, "1_0_t", thumbV2)
+
+	if sz, ok := cachedPayloadSize(mainPath); !ok || sz != 98257 {
+		t.Fatalf("main V2 payload size = %d, %v; want 98257", sz, ok)
+	}
+	if sz, ok := cachedPayloadSize(thumbPath); !ok || sz != 4223 {
+		t.Fatalf("thumb V2 payload size = %d, %v; want 4223", sz, ok)
+	}
+	_ = nestedThumbPath
+
+	const (
+		mainID        = "2371d5af5952ac8a4804ef7192ec0e1d"
+		nestedThumbID = "11112222333344445555666677778888"
+		sizeMatchID   = "aaaabbbbccccddddeeeeffff22223333"
+	)
+
+	e := env.Env{Home: home, TempDir: t.TempDir()}
+	cache := NewCacheAtBase(e, base, chatUser, "")
+	cache.SetForwardedLoader(func() (map[string][]ForwardedRef, error) {
+		return map[string][]ForwardedRef{
+			mainID: {
+				{RecordDir: "dc35132fb20339e5", Month: "2026-04", Slot: "2", DataSize: 98257, ThumbSize: 4223},
+			},
+			nestedThumbID: {
+				{RecordDir: "dc35132fb20339e5", Month: "2026-04", Slot: "1_0", DataSize: 50000, ThumbSize: 4223},
+			},
+			sizeMatchID: {
+				// RecordDir omitted: size-verified fallback must still locate slot 2.
+				{RecordDir: "", Month: "2026-04", Slot: "2", DataSize: 98257, ThumbSize: 4223},
+			},
+		}, nil
+	})
+
+	img, err := cache.Load(mainID, Original)
+	if err != nil {
+		t.Fatalf("Load main forwarded image: %v", err)
+	}
+	if img.Variant != "original" || img.Ext != "jpg" || !bytes.Equal(img.Data, mainPlain) {
+		t.Fatalf("main forwarded image: variant=%q ext=%q len=%d", img.Variant, img.Ext, len(img.Data))
+	}
+
+	thumbImg, err := cache.Load(nestedThumbID, Original)
+	if err != nil {
+		t.Fatalf("Load thumbnail-only forwarded image: %v", err)
+	}
+	if thumbImg.Variant != "thumbnail" || thumbImg.Ext != "jpg" || !bytes.Equal(thumbImg.Data, thumbPlain) {
+		t.Fatalf("thumbnail forwarded image: variant=%q ext=%q len=%d", thumbImg.Variant, thumbImg.Ext, len(thumbImg.Data))
+	}
+
+	fallbackImg, err := cache.Load(sizeMatchID, Original)
+	if err != nil {
+		t.Fatalf("Load size-matched forwarded image: %v", err)
+	}
+	if fallbackImg.Variant != "original" || !bytes.Equal(fallbackImg.Data, mainPlain) {
+		t.Fatalf("size-matched forwarded image: variant=%q len=%d", fallbackImg.Variant, len(fallbackImg.Data))
+	}
+}

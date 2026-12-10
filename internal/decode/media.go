@@ -448,6 +448,62 @@ func isFileAppMessage(localType int64, rawBody string) bool {
 	return ok && (t == 6 || t == 62)
 }
 
+// HasMediaType reports whether a message carries the named media type ("image",
+// "voice", "video", "sticker", or "file"), either as a top-level attachment or
+// embedded inside a forwarded chat-history record.
+func HasMediaType(localType int64, rawBody, want string) bool {
+	if want == "" {
+		return false
+	}
+	if MediaType(localType, rawBody) == want {
+		return true
+	}
+	return forwardedRecordHasMedia(localType, rawBody, want)
+}
+
+// FileAttachment holds metadata extracted from a top-level file message
+// (type 62, or appmsg subtype 6/62) for local file disambiguation.
+type FileAttachment struct {
+	StoredName string
+	Title      string
+	Ext        string
+	MD5        string
+	TotalLen   uint64
+}
+
+// ParseFileAttachment extracts disambiguation metadata for a top-level file
+// message; ok is false when the message is not a file attachment or names no
+// file.
+func ParseFileAttachment(localType int64, rawBody string, packed []byte) (FileAttachment, bool) {
+	if MediaType(localType, rawBody) != "file" {
+		return FileAttachment{}, false
+	}
+	var out FileAttachment
+	if len(packed) > 0 {
+		if v2, ok := ParsePackedV2(packed); ok && v2.File != nil {
+			out.StoredName = v2.File.Identifier()
+		}
+	}
+	_, clean := ParseSenderPrefix(rawBody)
+	if info, ok := ParseFileInfo(clean); ok {
+		out.Title = trimSpace(StripCDATA(info.Title))
+		out.Ext = strings.ToLower(strings.TrimLeft(trimSpace(StripCDATA(info.FileExt)), "."))
+		out.TotalLen = info.TotalLen
+		if md5Hex, ok := ExtractXMLTag(clean, "md5"); ok {
+			out.MD5 = strings.ToLower(trimSpace(StripCDATA(md5Hex)))
+		}
+	} else {
+		body := trimSpace(clean)
+		if body != "" && !strings.HasPrefix(body, "<") {
+			out.Title = trimSpace(body[strings.LastIndexByte(body, '/')+1:])
+		}
+	}
+	if out.StoredName == "" && out.Title == "" && out.MD5 == "" {
+		return FileAttachment{}, false
+	}
+	return out, true
+}
+
 // FormatFileSize renders a byte count as B, whole KB, or MB/GB with one
 // decimal; "" for zero.
 func FormatFileSize(bytes uint64) string {

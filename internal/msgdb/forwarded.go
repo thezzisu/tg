@@ -1,0 +1,149 @@
+package msgdb
+
+import (
+	"slices"
+
+	"github.com/thezzisu/tg/v2/internal/decode"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/store"
+)
+
+const resourceDB = "message/message_resource.db"
+
+// ForwardedImageRecord pairs one embedded image from a forwarded chat-history
+// message with the outer message metadata needed to locate its Rec cache file.
+type ForwardedImageRecord struct {
+	CreateTime int64
+	LocalID    int64
+	RecordDir  string
+	Image      decode.ForwardedImage
+}
+
+// ReadForwardedImages scans a session's forwarded chat-history rows (newest
+// first) and extracts every embedded image item together with its Rec
+// attachment directory name.
+func ReadForwardedImages(st *store.Store, username string, jobs int) ([]ForwardedImageRecord, error) {
+	rows, err := ReadSession(st, username, jobs, SessionOptions{
+		ScanOptions: ScanOptions{
+			BodyLike: []string{"<recorditem"},
+			Order:    Newest,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	type pendingRow struct {
+		createTime int64
+		localID    int64
+		hasLocalID bool
+		recordDir  string
+		images     []decode.ForwardedImage
+	}
+	var pending []pendingRow
+	var missingLocalIDs []int64
+	for _, row := range rows.Rows {
+		images := decode.ExtractForwardedImages(row.LocalType, row.Body)
+		if len(images) == 0 {
+			continue
+		}
+		dir := decode.ExtractRecordDir(row.Packed)
+		if dir == "" && row.HasLocalID && row.LocalID > 0 {
+			missingLocalIDs = append(missingLocalIDs, row.LocalID)
+		}
+		pending = append(pending, pendingRow{
+			createTime: row.CreateTime,
+			localID:    row.LocalID,
+			hasLocalID: row.HasLocalID,
+			recordDir:  dir,
+			images:     images,
+		})
+	}
+	if len(pending) == 0 {
+		return nil, nil
+	}
+
+	var fallbackDirs map[int64]string
+	if len(missingLocalIDs) > 0 {
+		fallbackDirs = LoadResourceRecordDirs(st, username, missingLocalIDs)
+	}
+
+	var out []ForwardedImageRecord
+	for _, p := range pending {
+		dir := p.recordDir
+		if dir == "" && p.hasLocalID && fallbackDirs != nil {
+			dir = fallbackDirs[p.localID]
+		}
+		var lid int64
+		if p.hasLocalID {
+			lid = p.localID
+		}
+		for _, img := range p.images {
+			out = append(out, ForwardedImageRecord{
+				CreateTime: p.createTime,
+				LocalID:    lid,
+				RecordDir:  dir,
+				Image:      img,
+			})
+		}
+	}
+	return out, nil
+}
+
+// LoadResourceRecordDirs resolves forwarded-record attachment directory names
+// from message/message_resource.db for localIDs when a message row's own
+// packed_info_data column is empty. It fails open when the resource database
+// or tables are unavailable.
+func LoadResourceRecordDirs(st *store.Store, username string, localIDs []int64) map[int64]string {
+	if st == nil || username == "" || len(localIDs) == 0 || !st.Has(resourceDB) {
+		return nil
+	}
+	conn, err := st.Open(resourceDB)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+
+	if ok, err := conn.TableExists("ChatName2Id"); err != nil || !ok {
+		return nil
+	}
+	if ok, err := conn.TableExists("MessageResourceInfo"); err != nil || !ok {
+		return nil
+	}
+
+	var chatID int64
+	found, err := conn.QueryRow("SELECT rowid FROM ChatName2Id WHERE user_name = ?1", []any{username}, func(s *sqlcipher.Stmt) error {
+		chatID = s.ColumnInt64(0)
+		return nil
+	})
+	if err != nil || !found {
+		return nil
+	}
+
+	ids := slices.Clone(localIDs)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+
+	out := map[int64]string{}
+	const batchSize = 500
+	for start := 0; start < len(ids); start += batchSize {
+		batch := ids[start:min(start+batchSize, len(ids))]
+		args := make([]any, 0, 1+len(batch))
+		args = append(args, chatID)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+		sql := "SELECT message_local_id, packed_info FROM MessageResourceInfo WHERE chat_id = ? AND message_local_id IN (" + placeholders(len(batch)) + ") ORDER BY message_id ASC"
+		_ = conn.Query(sql, args, func(s *sqlcipher.Stmt) error {
+			lid := s.ColumnInt64(0)
+			if dir := decode.ExtractRecordDir(s.ColumnBlob(1)); dir != "" {
+				out[lid] = dir
+			}
+			return nil
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

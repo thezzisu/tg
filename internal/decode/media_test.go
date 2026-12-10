@@ -298,4 +298,44 @@ func TestParsePacked(t *testing.T) {
 			t.Errorf("ParsePackedV2(%v) accepted", bad)
 		}
 	}
+
+	// Field 9 (0x4a) -> nested field 1 (0x0a) holds the Rec subdirectory name.
+	recPacked := append([]byte{0x08, 0x6a, 0x10, 0x0e, 0x4a, 0x12, 0x0a, 0x10}, []byte("dc35132fb20339e5")...)
+	if got := ExtractRecordDir(recPacked); got != "dc35132fb20339e5" {
+		t.Fatalf("ExtractRecordDir = %q, want dc35132fb20339e5", got)
+	}
+	for _, unsafeDir := range []string{"..", "../escape", "a/b", `a\b`, "C:bad"} {
+		inner := append([]byte{0x0a, byte(len(unsafeDir))}, []byte(unsafeDir)...)
+		raw := append([]byte{0x4a, byte(len(inner))}, inner...)
+		if got := ExtractRecordDir(raw); got != "" {
+			t.Errorf("ExtractRecordDir(%q) = %q, want rejected", unsafeDir, got)
+		}
+	}
+}
+
+func TestExtractForwardedImages(t *testing.T) {
+	xml := `wxid_alice:
+<msg><appmsg><title>Chat History</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Chat History</title><datalist count="4">` +
+		`<dataitem datatype="1" dataid="a"><sourcename>A</sourcename><datadesc>first</datadesc></dataitem>` +
+		`<dataitem datatype="17" dataid="n"><sourcename>B</sourcename><recordxml><recordinfo><datalist count="1">` +
+		`<dataitem datatype="2" dataid="nested0"><sourcename>C</sourcename><fullmd5>11112222333344445555666677778888</fullmd5><datasize>4096</datasize><thumbsize>512</thumbsize></dataitem>` +
+		`</datalist></recordinfo></recordxml></dataitem>` +
+		`<dataitem datatype="2" dataid="item2"><sourcename>A</sourcename><fullmd5>2371d5af5952ac8a4804ef7192ec0e1d</fullmd5><thumbfullmd5>99999999999999999999999999999999</thumbfullmd5><datasize>98257</datasize><thumbsize>4223</thumbsize></dataitem>` +
+		`<dataitem datatype="2" dataid="thumbonly"><sourcename>B</sourcename><thumbfullmd5>aaaabbbbccccddddeeeeffff22223333</thumbfullmd5><thumbsize>1024</thumbsize></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+
+	got := ExtractForwardedImages(19<<32|49, xml)
+	want := []ForwardedImage{
+		{ID: "11112222333344445555666677778888", Slot: "1_0", DataSize: 4096, ThumbSize: 512},
+		{ID: "2371d5af5952ac8a4804ef7192ec0e1d", Slot: "2", DataSize: 98257, ThumbSize: 4223},
+		{ID: "aaaabbbbccccddddeeeeffff22223333", Slot: "3", DataSize: 0, ThumbSize: 1024},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("item %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
 }

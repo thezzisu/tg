@@ -16,9 +16,56 @@ import (
 // first account directory with `Message/MessageTemp` (3.x) or `msg` (4.x).
 // It reports false when none exists.
 func FindBase(e env.Env) (string, bool) {
+	return FindBaseForAccount(e, "", "")
+}
+
+// FindBaseForStore resolves the media cache directory for the account owning dbDir.
+func FindBaseForStore(e env.Env, dbDir string) (string, bool) {
+	return FindBaseForAccount(e, dbDir, "")
+}
+
+// FindBaseForAccount resolves the media cache directory belonging to the
+// selected database's account. When dbDir or accountID identifies a specific
+// account, another account's media cache is never substituted.
+func FindBaseForAccount(e env.Env, dbDir, accountID string) (string, bool) {
+	var dbParentName string
+	if dbDir != "" {
+		clean := filepath.Clean(dbDir)
+		parent := filepath.Dir(clean)
+		if strings.EqualFold(filepath.Base(clean), "db_storage") && parent != "" && parent != "." && parent != clean {
+			dbParentName = filepath.Base(parent)
+		}
+		for dir, depth := parent, 0; depth < 2 && dir != "" && dir != "."; dir, depth = filepath.Dir(dir), depth+1 {
+			if accountID == "" {
+				if id := paths.AccountID(dir); id != "" {
+					accountID = id
+				}
+			}
+		}
+		for dir, depth := parent, 0; depth < 2 && dir != "" && dir != "."; dir, depth = filepath.Dir(dir), depth+1 {
+			if !hasMediaStorage(dir) {
+				continue
+			}
+			if id := paths.AccountID(dir); accountID != "" && id != "" && id != accountID {
+				continue
+			}
+			return dir, true
+		}
+	}
+
+	matchesAccount := func(candidate string) bool {
+		if accountID != "" {
+			return paths.AccountID(candidate) == accountID
+		}
+		if dbParentName != "" {
+			return strings.EqualFold(filepath.Base(candidate), dbParentName)
+		}
+		return dbDir == ""
+	}
+
 	for _, dbStorage := range paths.FindDBStorageDirs(e.Home) {
 		for account, depth := filepath.Dir(dbStorage), 0; depth < 2; account, depth = filepath.Dir(account), depth+1 {
-			if paths.AccountID(account) != "" && hasMediaStorage(account) {
+			if paths.AccountID(account) != "" && hasMediaStorage(account) && matchesAccount(account) {
 				return account, true
 			}
 		}
@@ -33,7 +80,7 @@ func FindBase(e env.Env) (string, bool) {
 			if !isDir(account) {
 				continue
 			}
-			if hasMediaStorage(account) {
+			if hasMediaStorage(account) && matchesAccount(account) {
 				return account, true
 			}
 		}
@@ -174,12 +221,94 @@ func ExportCached(src, dir, stem string, keys *Keys) (CachedExport, error) {
 	return CachedExport{Kind: Written, Path: dest}, nil
 }
 
+func isExportImageExt(ext string) bool {
+	switch ext {
+	case "jpg", "png", "gif", "webp", "bmp", "heic", "avif":
+		return true
+	}
+	return false
+}
+
+// ExportCachedImage exports an image cache candidate into dir as `<stem>.<ext>`,
+// returning an error when src is corrupt or not a recognized image format so
+// callers can fall back to lower-tier variants (e.g. `_h.dat` -> `.dat` -> `_t.dat`).
+func ExportCachedImage(src, dir, stem string, keys *Keys) (CachedExport, error) {
+	v2, err := FileIsV2(src)
+	if err != nil {
+		return CachedExport{}, err
+	}
+	if !v2 {
+		head, err := readHead(src, 16)
+		if err != nil {
+			return CachedExport{}, fmt.Errorf("read %s: %w", src, err)
+		}
+		f := Classify(head)
+		if f.Kind == WXGF {
+			raw, err := os.ReadFile(src)
+			if err != nil {
+				return CachedExport{}, fmt.Errorf("read %s: %w", src, err)
+			}
+			hevc, err := WXGFPartition(raw)
+			if err != nil {
+				return CachedExport{}, err
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return CachedExport{}, fmt.Errorf("create dir %s: %w", dir, err)
+			}
+			return CachedExport{Kind: NeedsJPEG, Path: filepath.Join(dir, stem+".jpg"), HEVC: hevc}, nil
+		}
+		if f.Kind != Plain || !isExportImageExt(f.Ext) {
+			return CachedExport{}, fmt.Errorf("unsupported or corrupt cached image: %s", filepath.Base(src))
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return CachedExport{}, fmt.Errorf("cannot create media dir %s: %w", dir, err)
+		}
+		dest := filepath.Join(dir, stem+"."+f.Ext)
+		if err := copyFile(src, dest); err != nil {
+			return CachedExport{}, fmt.Errorf("cannot copy media file: %w", err)
+		}
+		return CachedExport{Kind: Written, Path: dest}, nil
+	}
+	if keys == nil {
+		return CachedExport{Kind: SkippedEncrypted}, nil
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return CachedExport{}, fmt.Errorf("read %s: %w", src, err)
+	}
+	dec, err := DecryptV2(data, *keys)
+	if err != nil {
+		return CachedExport{}, fmt.Errorf("decrypt %s: %w", src, err)
+	}
+	if dec.Format.Kind == WXGF {
+		hevc, err := WXGFPartition(dec.Data)
+		if err != nil {
+			return CachedExport{}, err
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return CachedExport{}, fmt.Errorf("create dir %s: %w", dir, err)
+		}
+		return CachedExport{Kind: NeedsJPEG, Path: filepath.Join(dir, stem+".jpg"), HEVC: hevc}, nil
+	}
+	if dec.Format.Kind != Plain || !isExportImageExt(dec.Format.Ext) {
+		return CachedExport{}, fmt.Errorf("unsupported or corrupt decrypted image: %s", filepath.Base(src))
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return CachedExport{}, fmt.Errorf("create dir %s: %w", dir, err)
+	}
+	dest := filepath.Join(dir, stem+"."+dec.Format.Ext)
+	if err := os.WriteFile(dest, dec.Data, 0o644); err != nil {
+		return CachedExport{}, fmt.Errorf("write %s: %w", dest, err)
+	}
+	return CachedExport{Kind: Written, Path: dest}, nil
+}
+
 // copyPlain copies an unencrypted cached file. A `.dat` container holding a
 // recognized image or video is saved under the extension its content shows,
 // so the export opens in a viewer; anything else keeps its own extension.
 // (Added for the Go export: Rust copied plain `.dat` files as `.dat`.)
 func copyPlain(src, dir, stem string) (string, error) {
-	if _, ext := splitName(filepath.Base(src)); strings.EqualFold(ext, "dat") {
+	if _, ext := splitName(filepath.Base(src)); strings.EqualFold(ext, "dat") || ext == "" {
 		head, err := readHead(src, 16)
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", src, err)

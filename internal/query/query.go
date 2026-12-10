@@ -163,8 +163,7 @@ func (o Options) window() (int, error) {
 
 // needsBody reports whether the first pass must read bodies: to decode them
 // for --contains/--not, to match --raw-contains on compressed rows, or to
-// tell file and video messages apart. Image, voice and sticker are decided by
-// SQL on local_type alone.
+// inspect XML for --has (including attachments inside forwarded records).
 func (o Options) needsBody() bool {
 	return o.needsPostFilter() || len(o.RawContains) > 0
 }
@@ -175,15 +174,7 @@ func (o Options) filtersBody() bool { return len(o.Contains) > 0 || len(o.Not) >
 // needsPostFilter reports whether some rows the SQL selects are dropped
 // afterwards, so a pushed-down LIMIT could cut matches.
 func (o Options) needsPostFilter() bool {
-	if o.filtersBody() {
-		return true
-	}
-	for _, m := range o.Has {
-		if m == File || m == Video {
-			return true
-		}
-	}
-	return false
+	return o.filtersBody() || len(o.Has) > 0
 }
 
 // bodyMatches applies --contains and --not to a decoded body.

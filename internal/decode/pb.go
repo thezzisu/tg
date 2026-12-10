@@ -45,6 +45,27 @@ type FileMeta struct {
 
 func (m FileMeta) Identifier() string { return trimSpace(m.Filename) }
 
+// RecordMeta is packed metadata for forwarded chat-history records (field 9),
+// naming the `Rec/<Dir>` attachment subdirectory.
+type RecordMeta struct {
+	Dir string
+}
+
+// Identifier returns Dir when it is a safe single path segment, else "".
+func (m RecordMeta) Identifier() string {
+	d := trimSpace(m.Dir)
+	if d == "" || d == "." || d == ".." {
+		return ""
+	}
+	for i := 0; i < len(d); i++ {
+		switch d[i] {
+		case '/', '\\', ':', 0:
+			return ""
+		}
+	}
+	return d
+}
+
 // PackedV2 is the current packed media metadata message.
 type PackedV2 struct {
 	Field1, Field2 int32
@@ -52,6 +73,19 @@ type PackedV2 struct {
 	Video          *VideoMeta
 	Audio          *AudioMeta
 	File           *FileMeta
+	Record         *RecordMeta
+}
+
+// ExtractRecordDir returns the forwarded-record attachment directory name from
+// packed_info_data (field 9 -> field 1), or "" when absent or invalid.
+func ExtractRecordDir(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	if v2, ok := ParsePackedV2(data); ok && v2.Record != nil {
+		return v2.Record.Identifier()
+	}
+	return ""
 }
 
 // PackedV1 is the simpler packed metadata of early 4.0 clients.
@@ -131,15 +165,17 @@ func ParsePackedV2(data []byte) (PackedV2, bool) {
 				data = nil
 			}
 		case num == 9 && typ == protowire.BytesType:
-			l, m := protowire.ConsumeVarint(data)
-			if m < 0 {
-				return PackedV2{}, false
-			}
-			data = data[m:]
-			if l > uint64(len(data)) {
-				data = nil
+			r.Record = nil
+			if sub, m := protowire.ConsumeBytes(data); m >= 0 {
+				data = data[m:]
+				if rm, ok := parseRecordMeta(sub); ok {
+					r.Record = &rm
+				}
 			} else {
-				data = data[l:]
+				if _, vm := protowire.ConsumeVarint(data); vm < 0 {
+					return PackedV2{}, false
+				}
+				data = nil
 			}
 		default:
 			m := protowire.ConsumeFieldValue(num, typ, data)
@@ -149,7 +185,7 @@ func ParsePackedV2(data []byte) (PackedV2, bool) {
 			data = data[m:]
 		}
 	}
-	if r.Field1 == 0 && r.Field2 == 0 && r.Image == nil && r.Video == nil && r.Audio == nil && r.File == nil {
+	if r.Field1 == 0 && r.Field2 == 0 && r.Image == nil && r.Video == nil && r.Audio == nil && r.File == nil && r.Record == nil {
 		return PackedV2{}, false
 	}
 	return r, true
@@ -336,6 +372,32 @@ func parseFileMeta(data []byte) (FileMeta, bool) {
 			return FileMeta{}, false
 		}
 		data = data[m:]
+	}
+	return r, true
+}
+
+func parseRecordMeta(data []byte) (RecordMeta, bool) {
+	var r RecordMeta
+	for len(data) > 0 {
+		num, typ, n := protowire.ConsumeTag(data)
+		if n < 0 {
+			return RecordMeta{}, false
+		}
+		data = data[n:]
+		switch {
+		case num == 1 && typ == protowire.BytesType:
+			s, m, ok := consumeUTF8(data)
+			if !ok {
+				return RecordMeta{}, false
+			}
+			r.Dir, data = s, data[m:]
+		default:
+			m := protowire.ConsumeFieldValue(num, typ, data)
+			if m < 0 {
+				return RecordMeta{}, false
+			}
+			data = data[m:]
+		}
 	}
 	return r, true
 }

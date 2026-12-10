@@ -761,12 +761,13 @@ func (s *scan) readPart(conn *sqlcipher.Conn, plan *shardPlan, tp *tablePlan, pa
 }
 
 func hasMedia(r msgdb.Row, has []Media) bool {
-	got := decode.MediaType(r.LocalType, r.Body)
-	return slices.ContainsFunc(has, func(m Media) bool { return m.String() == got })
+	return slices.ContainsFunc(has, func(m Media) bool {
+		return decode.HasMediaType(r.LocalType, r.Body, m.String())
+	})
 }
 
-// mediaClause preselects --has candidates in SQL. It is a superset for file
-// and video, which hasMedia then decides from the raw row.
+// mediaClause preselects --has candidates in SQL. It is a superset (including
+// forwarded chat-history records), which hasMedia then decides from the raw row.
 func mediaClause(has []Media) string {
 	parts := make([]string, len(has))
 	for i, m := range has {
@@ -776,17 +777,18 @@ func mediaClause(has []Media) string {
 }
 
 func legacyMediaClause(m Media) string {
+	const forwarded = "((local_type & 4294967295) = 49 AND ((local_type >> 32) = 19 OR (local_type >> 32) = 0))"
 	body := msgdb.BodyCol
 	switch m {
 	case Voice:
-		return "((local_type & 4294967295) = 34)"
+		return "((local_type & 4294967295) = 34 OR " + forwarded + ")"
 	case Image:
-		return "((local_type & 4294967295) = 3)"
+		return "((local_type & 4294967295) = 3 OR " + forwarded + ")"
 	case Sticker:
-		return "((local_type & 4294967295) = 47)"
+		return "((local_type & 4294967295) = 47 OR " + forwarded + ")"
 	case Video:
 		return "((local_type & 4294967295) = 43 OR ((local_type & 4294967295) = 49 AND (local_type >> 32) = 51) OR " +
-			"((local_type & 4294967295) = 49 AND " + body + " LIKE '%<finderFeed>%'))"
+			"((local_type & 4294967295) = 49 AND " + body + " LIKE '%<finderFeed>%') OR " + forwarded + ")"
 	case File:
 		return "((local_type & 4294967295) = 62 OR (local_type & 4294967295) = 49 OR " +
 			body + " LIKE '%<type>6</type>%' OR " + body + " LIKE '%<type>62</type>%')"
