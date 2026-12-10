@@ -1,4 +1,4 @@
-module github.com/thezzisu/tg
+module github.com/thezzisu/tg/v2
 
 go 1.27.3
 

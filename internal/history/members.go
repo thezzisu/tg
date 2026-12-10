@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thezzisu/tg/internal/contacts"
-	"github.com/thezzisu/tg/internal/msgdb"
-	"github.com/thezzisu/tg/internal/resolve"
-	"github.com/thezzisu/tg/internal/sqlcipher"
-	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/v2/internal/contacts"
+	"github.com/thezzisu/tg/v2/internal/msgdb"
+	"github.com/thezzisu/tg/v2/internal/resolve"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/store"
 )
 
 // MembersOptions selects a members report.

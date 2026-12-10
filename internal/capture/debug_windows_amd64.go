@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/logx"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/logx"
 )
 
 var (

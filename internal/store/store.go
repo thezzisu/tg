@@ -14,9 +14,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/paths"
-	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
 )
 
 var sqliteHeader = []byte("SQLite format 3\x00")

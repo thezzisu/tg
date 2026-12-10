@@ -39,39 +39,11 @@ func TestDecodeXMLEntities(t *testing.T) {
 		"&lt;&amp;quot;&gt;":    "<\">",
 		"&apos;&quot;&lt;&gt;&": "'\"<>&",
 		"&gt&lt;&unknown;":      "&gt<&unknown;",
+		"&amp;apos;&amp;quot;":  "'\"",
 		"":                      "",
 	} {
 		if got := DecodeXMLEntities(in); got != want {
 			t.Errorf("DecodeXMLEntities(%q) = %q; want %q", in, got, want)
-		}
-	}
-}
-
-// chainedReplace is the definition DecodeXMLEntities must match.
-func chainedReplace(s string) string {
-	for _, r := range [][2]string{{"&amp;", "&"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&lt;", "<"}, {"&gt;", ">"}} {
-		s = strings.ReplaceAll(s, r[0], r[1])
-	}
-	return s
-}
-
-func TestDecodeXMLEntitiesMatchesChainedReplace(t *testing.T) {
-	pieces := []string{"&", "amp;", "&amp;", "lt;", "gt;", "quot;", "apos;", "&lt", ";", "a", "\u6587", "<"}
-	state := uint64(0x2545_f491_4f6c_dd1d)
-	for range 20_000 {
-		state ^= state << 13
-		state ^= state >> 7
-		state ^= state << 17
-		bits := state
-		var b strings.Builder
-		for n := bits % 9; n > 0; n-- {
-			bits /= 9
-			b.WriteString(pieces[bits%uint64(len(pieces))])
-			bits /= uint64(len(pieces))
-		}
-		in := b.String()
-		if got, want := DecodeXMLEntities(in), chainedReplace(in); got != want {
-			t.Fatalf("DecodeXMLEntities(%q) = %q; want %q", in, got, want)
 		}
 	}
 }

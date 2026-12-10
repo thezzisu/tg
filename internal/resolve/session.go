@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thezzisu/tg/internal/contacts"
-	"github.com/thezzisu/tg/internal/logx"
-	"github.com/thezzisu/tg/internal/msgdb"
-	"github.com/thezzisu/tg/internal/paths"
-	"github.com/thezzisu/tg/internal/sqlcipher"
-	"github.com/thezzisu/tg/internal/store"
-	"github.com/thezzisu/tg/internal/tgtime"
+	"github.com/thezzisu/tg/v2/internal/contacts"
+	"github.com/thezzisu/tg/v2/internal/logx"
+	"github.com/thezzisu/tg/v2/internal/msgdb"
+	"github.com/thezzisu/tg/v2/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/store"
+	"github.com/thezzisu/tg/v2/internal/tgtime"
 )
 
 // SessionDB is the session database's path in the store.

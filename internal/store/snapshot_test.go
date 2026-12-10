@@ -5,12 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
 )
 
 func openRW(t *testing.T, path string) *sqlcipher.Conn {
@@ -87,113 +85,88 @@ func TestReadWALState(t *testing.T) {
 	}
 }
 
-// keepRows is how many recent rows the writer keeps, so the database stays
-// small and snapshots stay fast while the WAL still churns.
-const keepRows = 50
-
-// checkClone opens a clone and requires it to be one committed state: commit
-// n inserts row n, deletes row n-keepRows and sets meta to n, so the rows are
-// exactly the last min(n, keepRows) ids.
-func checkClone(t *testing.T, clone string) error {
+func checkClone(t *testing.T, clone string, wantN int64) {
+	t.Helper()
 	c, err := sqlcipher.Open(clone, sqlcipher.OpenOptions{ReadOnly: true})
 	if err != nil {
-		return err
+		t.Fatal(err)
 	}
 	defer c.Close()
 	var check string
-	var rows, top, n int64
 	if _, err := c.QueryRow("PRAGMA quick_check", nil, func(s *sqlcipher.Stmt) error {
 		check = s.ColumnText(0)
 		return nil
 	}); err != nil {
-		return err
+		t.Fatal(err)
 	}
 	if check != "ok" {
-		return fmt.Errorf("quick_check: %s", check)
+		t.Fatalf("quick_check: %s", check)
 	}
-	if _, err := c.QueryRow("SELECT (SELECT count(*) FROM msg), (SELECT coalesce(max(id), 0) FROM msg), (SELECT n FROM meta)", nil, func(s *sqlcipher.Stmt) error {
-		rows, top, n = s.ColumnInt64(0), s.ColumnInt64(1), s.ColumnInt64(2)
+	var gotN int64
+	if _, err := c.QueryRow("SELECT n FROM meta", nil, func(s *sqlcipher.Stmt) error {
+		gotN = s.ColumnInt64(0)
 		return nil
 	}); err != nil {
-		return err
+		t.Fatal(err)
 	}
-	if top != n || rows != min(n, keepRows) {
-		return fmt.Errorf("clone has %d rows up to id %d but committed counter %d", rows, top, n)
+	if gotN != wantN {
+		t.Fatalf("meta.n = %d, want %d", gotN, wantN)
 	}
-	return nil
 }
 
-// TestCloneUnderConcurrentWriter snapshots a database while a writer commits
-// and checkpoints as aggressively as it can, restarting and truncating the
-// WAL many times per second. Every snapshot that validates must be a single
-// committed state.
-func TestCloneUnderConcurrentWriter(t *testing.T) {
+// TestSnapshotRetriesWhenWALRestartsMidCopy deterministically triggers a WAL
+// restart between copying the main database file and copying its -wal file,
+// verifying that snapshotDatabase rejects the mismatched generation, retries,
+// and returns a consistent committed state. It also verifies that persistent
+// WAL restarts fail cleanly after snapshotAttempts.
+func TestSnapshotRetriesWhenWALRestartsMidCopy(t *testing.T) {
 	live, w := newWALDB(t)
-	// Real clones take microseconds; a millisecond gap makes WAL restarts
-	// land between the two clones often enough to exercise validation.
-	var attempts atomic.Int64
-	testHookBetweenClones = func() { attempts.Add(1); time.Sleep(time.Millisecond) }
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	var commits atomic.Int64
-	// Registered after newWALDB, so it runs first: the writer stops before
-	// its connection closes, also when the test fails.
-	var once sync.Once
-	halt := func() { once.Do(func() { close(stop); wg.Wait() }) }
-	t.Cleanup(func() { halt(); testHookBetweenClones = nil })
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		pad := strings.Repeat("x", 3000) // about one page per row
-		for i := int64(1); ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if err := w.Exec(fmt.Sprintf("BEGIN; INSERT INTO msg(id, body) VALUES (%d, '%s'); DELETE FROM msg WHERE id=%d; UPDATE meta SET n=%d; COMMIT", i, pad, i-keepRows, i)); err != nil {
-				t.Error(err)
-				return
-			}
-			commits.Add(1)
-			mode := "RESTART"
-			if i%80 == 0 {
-				mode = "TRUNCATE"
-			}
-			if i%40 == 0 {
-				if err := w.Exec("PRAGMA wal_checkpoint(" + mode + ")"); err != nil {
-					t.Error(err)
-					return
-				}
-			}
-		}
-	}()
+	pad := strings.Repeat("x", 1024)
+	exec(t, w, fmt.Sprintf("BEGIN; INSERT INTO msg(id, body) VALUES (1, '%s'); UPDATE meta SET n=1; COMMIT", pad))
 
-	dir := t.TempDir()
-	var ok, gaveUp int
-	deadline := time.Now().Add(3 * time.Second)
-	for i := 0; time.Now().Before(deadline); i++ {
-		target := filepath.Join(dir, fmt.Sprint(i), "live.db")
-		clone, err := snapshotDatabase(live, target, "live.db", copySnapshotFile)
-		if err != nil {
-			if !strings.Contains(err.Error(), "Cannot take a consistent snapshot") {
-				t.Fatal(err)
+	var mainCopies int
+	restartingCopy := func(src, dst string) error {
+		if err := copySnapshotFile(src, dst); err != nil {
+			return err
+		}
+		if src == live {
+			mainCopies++
+			if mainCopies == 1 {
+				// Simulate the client checkpointing and restarting the WAL
+				// generation right after main was copied and before -wal is copied.
+				exec(t, w, "PRAGMA wal_checkpoint(RESTART)")
+				exec(t, w, fmt.Sprintf("BEGIN; INSERT INTO msg(id, body) VALUES (2, '%s'); UPDATE meta SET n=2; COMMIT", pad))
 			}
-			gaveUp++
-			continue
 		}
-		if err := checkClone(t, clone); err != nil {
-			t.Fatalf("snapshot %d: %v", i, err)
-		}
-		ok++
-		os.RemoveAll(filepath.Dir(target))
+		return nil
 	}
-	halt()
-	// Every attempt beyond one per outcome was a rejected, retried clone.
-	retries := attempts.Load() - int64(ok) - int64(gaveUp)
-	t.Logf("%d consistent snapshots, %d retried clones, %d gave up, %d writer commits", ok, retries, gaveUp, commits.Load())
-	if ok == 0 || retries == 0 {
-		t.Fatalf("no coverage: %d snapshots, %d retried clones", ok, retries)
+
+	target := filepath.Join(t.TempDir(), "retry", "live.db")
+	clone, err := snapshotDatabase(live, target, "live.db", restartingCopy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mainCopies != 2 {
+		t.Fatalf("mainCopies = %d, want 2 (1 rejected generation + 1 clean retry)", mainCopies)
+	}
+	checkClone(t, clone, 2)
+
+	// Persistent WAL restarts on every attempt must give up cleanly.
+	step := 10
+	alwaysRestartCopy := func(src, dst string) error {
+		if err := copySnapshotFile(src, dst); err != nil {
+			return err
+		}
+		if src == live {
+			step++
+			exec(t, w, "PRAGMA wal_checkpoint(RESTART)")
+			exec(t, w, fmt.Sprintf("BEGIN; INSERT INTO msg(id, body) VALUES (%d, '%s'); UPDATE meta SET n=%d; COMMIT", step, pad, step))
+		}
+		return nil
+	}
+	failTarget := filepath.Join(t.TempDir(), "giveup", "live.db")
+	if _, err := snapshotDatabase(live, failTarget, "live.db", alwaysRestartCopy); err == nil || !strings.Contains(err.Error(), "Cannot take a consistent snapshot") {
+		t.Fatalf("expected consistent-snapshot exhaustion error, got %v", err)
 	}
 }
 

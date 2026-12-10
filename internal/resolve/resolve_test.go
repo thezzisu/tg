@@ -4,8 +4,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/thezzisu/tg/internal/contacts"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/contacts"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 func TestDirectID(t *testing.T) {

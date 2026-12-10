@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/thezzisu/tg/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/keys"
 )
 
 func TestArgv(t *testing.T) {

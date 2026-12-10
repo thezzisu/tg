@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/render"
-	"github.com/thezzisu/tg/internal/skills"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/render"
+	"github.com/thezzisu/tg/v2/internal/skills"
 )
 
 func runSkillsList(e env.Env, jsonMode bool) error {

@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/thezzisu/tg/internal/decode"
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/media"
-	"github.com/thezzisu/tg/internal/render"
-	"github.com/thezzisu/tg/internal/resolve"
+	"github.com/thezzisu/tg/v2/internal/decode"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/media"
+	"github.com/thezzisu/tg/v2/internal/render"
+	"github.com/thezzisu/tg/v2/internal/resolve"
 )
 
 // runMedia saves each cached image id of one chat and prints one line per

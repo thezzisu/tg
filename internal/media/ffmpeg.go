@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/par"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/par"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // BuiltInHEVCDecoder selects the pure-Go embedded HEVC decoder so wxgf image

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 type prepareResult struct {

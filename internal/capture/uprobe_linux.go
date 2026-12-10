@@ -16,8 +16,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/logx"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/logx"
 )
 
 // tracefsCandidates are the usual tracefs mount points; the first with a

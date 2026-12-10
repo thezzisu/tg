@@ -7,9 +7,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/thezzisu/tg/internal/decode"
-	"github.com/thezzisu/tg/internal/history"
-	"github.com/thezzisu/tg/internal/tgtime"
+	"github.com/thezzisu/tg/v2/internal/decode"
+	"github.com/thezzisu/tg/v2/internal/history"
+	"github.com/thezzisu/tg/v2/internal/tgtime"
 )
 
 // WriteJSON writes `{"success":true,"data":data}` as a single JSON line.

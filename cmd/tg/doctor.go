@@ -3,9 +3,9 @@ package main
 import (
 	"os"
 
-	"github.com/thezzisu/tg/internal/doctor"
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/render"
+	"github.com/thezzisu/tg/v2/internal/doctor"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/render"
 )
 
 func runDoctor(e env.Env, src *sourceFlags, args []string, jsonMode bool) error {

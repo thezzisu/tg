@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/thezzisu/tg/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/keys"
 )
 
 // captureState names the steps of the uprobe capture so the flow reads as an

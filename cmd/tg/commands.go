@@ -8,15 +8,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/thezzisu/tg/internal/capture"
-	"github.com/thezzisu/tg/internal/contacts"
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/history"
-	"github.com/thezzisu/tg/internal/msgdb"
-	"github.com/thezzisu/tg/internal/render"
-	"github.com/thezzisu/tg/internal/resolve"
-	"github.com/thezzisu/tg/internal/store"
-	"github.com/thezzisu/tg/internal/tgtime"
+	"github.com/thezzisu/tg/v2/internal/capture"
+	"github.com/thezzisu/tg/v2/internal/contacts"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/history"
+	"github.com/thezzisu/tg/v2/internal/msgdb"
+	"github.com/thezzisu/tg/v2/internal/render"
+	"github.com/thezzisu/tg/v2/internal/resolve"
+	"github.com/thezzisu/tg/v2/internal/store"
+	"github.com/thezzisu/tg/v2/internal/tgtime"
 )
 
 func envTruthy(val string) bool {

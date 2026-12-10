@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/v2/internal/env"
 )
 
 func nativeFixture() []byte { return append(slices.Clone(NativeVoiceHeader), " payload"...) }

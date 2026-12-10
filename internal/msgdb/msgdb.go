@@ -11,9 +11,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/thezzisu/tg/internal/par"
-	"github.com/thezzisu/tg/internal/sqlcipher"
-	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/v2/internal/par"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/store"
 )
 
 // TableName is the message table of a session: "Msg_" + md5(username) hex.

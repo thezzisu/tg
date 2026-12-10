@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // Size selects which cached copy of an image Cache.Load prefers.

@@ -8,15 +8,15 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/history"
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/media"
-	"github.com/thezzisu/tg/internal/paths"
-	"github.com/thezzisu/tg/internal/render"
-	"github.com/thezzisu/tg/internal/resolve"
-	"github.com/thezzisu/tg/internal/store"
-	"github.com/thezzisu/tg/internal/voice"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/history"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/media"
+	"github.com/thezzisu/tg/v2/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/render"
+	"github.com/thezzisu/tg/v2/internal/resolve"
+	"github.com/thezzisu/tg/v2/internal/store"
+	"github.com/thezzisu/tg/v2/internal/voice"
 )
 
 // Options selects what to diagnose.

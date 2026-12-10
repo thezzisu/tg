@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // Env is everything tg reads from its process environment.

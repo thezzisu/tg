@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // A snapshot is a private copy of a live database and its WAL, taken
@@ -165,9 +165,6 @@ func snapshotOnce(live, target string, copyFile func(string, string) error) (boo
 	} else if err != nil {
 		return false, err
 	}
-	if testHookBetweenClones != nil {
-		testHookBetweenClones()
-	}
 	if err := copyFile(live+"-wal", target+"-wal"); errors.Is(err, io.EOF) {
 		return false, nil
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -220,10 +217,6 @@ func copySnapshotFile(src, dst string) error {
 	}
 	return nil
 }
-
-// testHookBetweenClones, when set by a test, runs between the main and WAL
-// clones to widen the window a concurrent WAL restart can fall into.
-var testHookBetweenClones func()
 
 func removeClone(target string) error {
 	for _, p := range []string{target, target + "-wal", target + "-shm"} {

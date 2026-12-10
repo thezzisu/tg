@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/thezzisu/tg/internal/tgtime"
+	"github.com/thezzisu/tg/v2/internal/tgtime"
 )
 
 // Field is one output column.

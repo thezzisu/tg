@@ -13,10 +13,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/logx"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/logx"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend loginBackend) (*keys.Material, error) {

@@ -13,8 +13,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/thezzisu/tg"
-	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/v2"
+	"github.com/thezzisu/tg/v2/internal/env"
 )
 
 const skillPrefix = "tg-"

@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/thezzisu/tg/internal/paths"
-	"github.com/thezzisu/tg/internal/tgtime"
+	"github.com/thezzisu/tg/v2/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/tgtime"
 )
 
 // Type is a message type: local_type truncated to 32 bits (sign-wrapped,

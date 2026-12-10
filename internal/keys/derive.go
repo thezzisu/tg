@@ -15,8 +15,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/thezzisu/tg/internal/par"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/par"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // PageSize is the SQLCipher page size of every source database.

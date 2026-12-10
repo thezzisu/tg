@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/v2/internal/msgdb"
 )
 
 func TestParseFields(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 const videoID = "aaaabbbbccccddddeeeeffff00001111"

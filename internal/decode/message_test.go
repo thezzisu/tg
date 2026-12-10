@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-	"github.com/thezzisu/tg/internal/tgtime"
+	"github.com/thezzisu/tg/v2/internal/tgtime"
 )
 
 func names(m map[string]string) func(string) string {

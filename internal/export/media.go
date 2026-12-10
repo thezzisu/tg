@@ -8,13 +8,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/thezzisu/tg/internal/decode"
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/logx"
-	"github.com/thezzisu/tg/internal/media"
-	"github.com/thezzisu/tg/internal/par"
-	"github.com/thezzisu/tg/internal/store"
-	"github.com/thezzisu/tg/internal/voice"
+	"github.com/thezzisu/tg/v2/internal/decode"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/logx"
+	"github.com/thezzisu/tg/v2/internal/media"
+	"github.com/thezzisu/tg/v2/internal/par"
+	"github.com/thezzisu/tg/v2/internal/store"
+	"github.com/thezzisu/tg/v2/internal/voice"
 )
 
 // MediaKind is the state of one media item in the export pipeline.

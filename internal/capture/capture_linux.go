@@ -11,10 +11,10 @@ import (
 	"os/exec"
 	"strconv"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/logx"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/logx"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // loginCapture (Linux) runs as the normal desktop user and delegates only the

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
 )
 
 func TestLikeContainsEscapesWildcards(t *testing.T) {

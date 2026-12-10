@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/arch/arm64/arm64asm"
 
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // ---- x86_64 -----------------------------------------------------------------

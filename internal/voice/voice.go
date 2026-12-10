@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/paths"
-	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
 )
 
 // NativeVoiceHeader starts a SILK v3 voice payload.

@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // On Windows x64 (Microsoft x64 ABI), the first two integer/pointer arguments

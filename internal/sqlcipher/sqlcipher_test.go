@@ -2,6 +2,7 @@ package sqlcipher
 
 import (
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -64,5 +65,39 @@ func TestEmptyStringBindsAsText(t *testing.T) {
 	}
 	if typ != "text" {
 		t.Fatalf("empty string bound as %s", typ)
+	}
+}
+
+func TestConcurrentOpens(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.db")
+	w, err := Open(path, OpenOptions{Key: []byte(keySpec)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Exec("CREATE TABLE t(x); INSERT INTO t VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := Open(path, OpenOptions{Key: []byte(keySpec), ReadOnly: true})
+			if err == nil {
+				err = c.Exec("SELECT count(*) FROM t")
+				c.Close()
+			}
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	if err, ok := <-errs; ok {
+		t.Fatal(err)
 	}
 }

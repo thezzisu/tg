@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/logx"
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/logx"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // Keys decrypt V2 .dat media of one account.

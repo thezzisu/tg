@@ -9,9 +9,9 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/thezzisu/tg/internal/msgdb"
-	"github.com/thezzisu/tg/internal/sqlcipher"
-	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/v2/internal/msgdb"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/store"
 )
 
 // DB is the contact database's path in the store.

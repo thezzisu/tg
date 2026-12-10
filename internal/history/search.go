@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/thezzisu/tg/internal/contacts"
-	"github.com/thezzisu/tg/internal/msgdb"
-	"github.com/thezzisu/tg/internal/par"
-	"github.com/thezzisu/tg/internal/sqlcipher"
-	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/v2/internal/contacts"
+	"github.com/thezzisu/tg/v2/internal/msgdb"
+	"github.com/thezzisu/tg/v2/internal/par"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/store"
 )
 
 // FTSDB is the upstream full-text index's path in the store.

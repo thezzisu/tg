@@ -15,8 +15,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/thezzisu/tg/internal/keys"
-	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/v2/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/sqlcipher"
 )
 
 // Fixture is one encrypted source directory shared by every test.

@@ -12,9 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/thezzisu/tg/internal/capture"
-	"github.com/thezzisu/tg/internal/env"
-	"github.com/thezzisu/tg/internal/render"
+	"github.com/thezzisu/tg/v2/internal/capture"
+	"github.com/thezzisu/tg/v2/internal/env"
+	"github.com/thezzisu/tg/v2/internal/render"
 )
 
 var errSilentExit = errors.New("silent exit")

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 func putRIPDisp(buf []byte, off int, instrRVA uint64, opcode [3]byte, targetRVA uint64) {

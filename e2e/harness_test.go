@@ -124,8 +124,14 @@ type Result struct {
 	Code   int
 }
 
+// runParallel limits simultaneous child tg processes so a large E2E table
+// never saturates CPU or memory on constrained CI runners.
+var runParallel = make(chan struct{}, max(2, min(runtime.GOMAXPROCS(0), 8)))
+
 func (e *Env) run(t *testing.T, args ...string) Result {
 	t.Helper()
+	runParallel <- struct{}{}
+	defer func() { <-runParallel }()
 	cmd := exec.Command(tgBin, args...)
 	cmd.Env = e.environ()
 	cmd.Dir = e.Tmp

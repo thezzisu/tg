@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/thezzisu/tg/internal/keys"
+	"github.com/thezzisu/tg/v2/internal/keys"
 )
 
 // writePrivateNewFile creates path exclusively with mode 0600, writes

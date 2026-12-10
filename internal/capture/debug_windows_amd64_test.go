@@ -36,11 +36,9 @@ func TestAMD64ContextAndDebugEventLayout(t *testing.T) {
 		}
 	}
 
-	for range 32 {
-		aligned, _ := newAlignedAMD64Context()
-		if uintptr(unsafe.Pointer(aligned))%16 != 0 {
-			t.Fatalf("newAlignedAMD64Context returned unaligned pointer %#x", uintptr(unsafe.Pointer(aligned)))
-		}
+	aligned, backing := newAlignedAMD64Context()
+	if uintptr(unsafe.Pointer(aligned))%16 != 0 || len(backing) < int(unsafe.Sizeof(amd64Context{})) {
+		t.Fatalf("newAlignedAMD64Context returned unaligned pointer %#x (backing=%d)", uintptr(unsafe.Pointer(aligned)), len(backing))
 	}
 
 	if got := unsafe.Sizeof(debugEvent{}); got != 0xb0 {

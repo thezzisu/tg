@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/v2/internal/env"
 )
 
 func TestParseFrontmatter(t *testing.T) {
