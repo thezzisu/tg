@@ -1,2 +1,3 @@
-# Byte-exact golden outputs keep their whitespace.
-e2e/testdata/** -whitespace
+* text=auto eol=lf
+*.wasm binary
+e2e/testdata/** text eol=lf -whitespace
