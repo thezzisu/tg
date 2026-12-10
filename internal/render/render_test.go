@@ -5,7 +5,7 @@ import "testing"
 func TestTerm(t *testing.T) {
 	cases := map[string]string{
 		"Alice":                  "Alice",
-		"爱丽丝":                    "爱丽丝",
+		"\u7231\u4e3d\u4e1d":     "\u7231\u4e3d\u4e1d",
 		"O'Brien \\ x":           "O'Brien \\ x",
 		"a\nb\tc\rd":             `a\nb\tc\rd`,
 		"bell\x07":               `bell\u{7}`,
@@ -23,10 +23,10 @@ func TestTerm(t *testing.T) {
 }
 
 func TestTruncatePreview(t *testing.T) {
-	if got := TruncatePreview("提取一下", 2); got != "提取..." {
+	if got := TruncatePreview("\u63d0\u53d6\u4e00\u4e0b", 2); got != "\u63d0\u53d6..." {
 		t.Errorf("got %q", got)
 	}
-	if got := TruncatePreview("提取", 2); got != "提取" {
+	if got := TruncatePreview("\u63d0\u53d6", 2); got != "\u63d0\u53d6" {
 		t.Errorf("got %q", got)
 	}
 	if got := TruncatePreview("", 0); got != "" {

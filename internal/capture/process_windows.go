@@ -11,8 +11,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	"github.com/xiaotianxt/tg/internal/dict"
 )
 
 type winModuleInfo struct {
@@ -113,11 +111,11 @@ func findCurrentUserMainProcess(processName, engineDLL string) (*winProcessIdent
 	}
 	switch pick := selectDesktopClient(procs, 0, windows.Filetime{}); pick.kind {
 	case clientPickMissing:
-		return nil, fmt.Errorf("%s is not running; open %s first and retry.", dict.AppDisplayName, dict.AppDisplayName)
+		return nil, fmt.Errorf("Desktop client is not running; open it first and retry.")
 	case clientPickNoEngine:
-		return nil, fmt.Errorf("%s is running, but its engine module (%s) is not loaded yet; wait for the window to appear and retry.", dict.AppDisplayName, engineDLL)
+		return nil, fmt.Errorf("Desktop client is running, but its database engine module is not loaded yet; wait for the window to appear and retry.")
 	case clientPickAmbiguous:
-		return nil, fmt.Errorf("Found %d independent %s processes; close extra instances and retry.", pick.count, dict.AppDisplayName)
+		return nil, fmt.Errorf("Found %d independent desktop client processes; close extra instances and retry.", pick.count)
 	default:
 		return pick.process, nil
 	}
@@ -280,5 +278,5 @@ func findLoadedModule(pid uint32, dllName string) (winModuleInfo, error) {
 	if err != nil && !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 		return winModuleInfo{}, fmt.Errorf("Cannot enumerate modules of pid %d: %w", pid, err)
 	}
-	return winModuleInfo{}, fmt.Errorf("Module %s is not loaded in pid %d", dllName, pid)
+	return winModuleInfo{}, fmt.Errorf("Database engine module is not loaded in pid %d", pid)
 }

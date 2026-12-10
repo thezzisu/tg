@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/par"
-	"github.com/xiaotianxt/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/par"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
-// BuiltInHEVCDecoder selects the pure-Go embedded HEVC decoder so tggf image
+// BuiltInHEVCDecoder selects the pure-Go embedded HEVC decoder so wxgf image
 // conversion requires no external ffmpeg installation.
 const BuiltInHEVCDecoder = "built-in"
 
@@ -53,12 +53,12 @@ func HEVCToJPEG(ffmpeg string, hevc []byte) ([]byte, error) {
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			return nil, fmt.Errorf("start ffmpeg (%s) for tggf: %w", ffmpeg, err)
+			return nil, fmt.Errorf("start ffmpeg (%s) for wxgf: %w", ffmpeg, err)
 		}
-		return nil, fmt.Errorf("ffmpeg tggf decode failed: %s", strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("ffmpeg wxgf decode failed: %s", strings.TrimSpace(stderr.String()))
 	}
 	if DetectExt(stdout.Bytes()) != "jpg" {
-		return nil, errors.New("ffmpeg tggf output is not JPEG")
+		return nil, errors.New("ffmpeg wxgf output is not JPEG")
 	}
 	return stdout.Bytes(), nil
 }
@@ -106,9 +106,9 @@ func HEVCBatchToJPEG(ffmpeg string, hevcs [][]byte) ([][]byte, error) {
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			return nil, fmt.Errorf("start ffmpeg (%s) for tggf: %w", ffmpeg, err)
+			return nil, fmt.Errorf("start ffmpeg (%s) for wxgf: %w", ffmpeg, err)
 		}
-		return nil, fmt.Errorf("ffmpeg tggf batch failed: %s", strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("ffmpeg wxgf batch failed: %s", strings.TrimSpace(stderr.String()))
 	}
 	jpgs := make([][]byte, len(outputs))
 	for i, p := range outputs {
@@ -117,7 +117,7 @@ func HEVCBatchToJPEG(ffmpeg string, hevcs [][]byte) ([][]byte, error) {
 			return nil, fmt.Errorf("read ffmpeg batch output: %w", err)
 		}
 		if DetectExt(jpg) != "jpg" {
-			return nil, errors.New("ffmpeg tggf output is not JPEG")
+			return nil, errors.New("ffmpeg wxgf output is not JPEG")
 		}
 		jpgs[i] = jpg
 	}
@@ -167,9 +167,9 @@ func HEVCsToJPEG(ffmpeg string, hevcs [][]byte, jobs int) []JPEGResult {
 	return results
 }
 
-// TGGFToJPEG converts a TGGF container to JPEG.
-func TGGFToJPEG(ffmpeg string, data []byte) ([]byte, error) {
-	hevc, err := TGGFPartition(data)
+// WXGFToJPEG converts a WXGF container to JPEG.
+func WXGFToJPEG(ffmpeg string, data []byte) ([]byte, error) {
+	hevc, err := WXGFPartition(data)
 	if err != nil {
 		return nil, err
 	}

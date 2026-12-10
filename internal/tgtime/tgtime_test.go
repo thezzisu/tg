@@ -55,7 +55,7 @@ func TestParse(t *testing.T) {
 		{"xmin", "Invalid number in 'xmin'"},
 		{"2026-03-08 02:30:00", "Local time '2026-03-08 02:30:00' does not exist in the system time zone."},
 		{"2024-02-30", "Cannot parse time expression '2024-02-30'. Use ISO 8601 (e.g. '2024-01-01T00:00:00') or relative (e.g. '5min', '1h', '7d', '1y', 'today')."},
-		{"5好", "Cannot parse time expression '5好'. Use ISO 8601 (e.g. '2024-01-01T00:00:00') or relative (e.g. '5min', '1h', '7d', '1y', 'today')."},
+		{"5\u597d", "Cannot parse time expression '5\u597d'. Use ISO 8601 (e.g. '2024-01-01T00:00:00') or relative (e.g. '5min', '1h', '7d', '1y', 'today')."},
 	} {
 		_, err := Parse(tc.in, now, ny)
 		if err == nil || err.Error() != tc.err {

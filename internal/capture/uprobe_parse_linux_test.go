@@ -43,7 +43,7 @@ func TestBuildFetchArgs(t *testing.T) {
 }
 
 func TestParseTraceLineCapturesMaterial(t *testing.T) {
-	line := "    Telegram-12345  [001] d...1  1234.567890: m_12345_7: (0x7f0012340000) " +
+	line := "    client-12345  [001] d...1  1234.567890: m_12345_7: (0x7f0012340000) " +
 		"w0=0x0807060504030201 w1=0x100f0e0d0c0b0a09 w2=0x1817161514131211 w3=0x201f1e1d1c1b1a19 len=0x20"
 	hit, ok := parseTraceLine(line)
 	if !ok {

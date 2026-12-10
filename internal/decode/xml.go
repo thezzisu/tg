@@ -5,8 +5,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/xiaotianxt/tg/internal/strsearch"
 )
 
 // The XML helpers scan bytes the way the Rust implementation did; they are
@@ -20,7 +18,7 @@ import (
 func ExtractXMLAttr(xml, attr string) (string, bool) {
 	searchFrom := 0
 	for {
-		rel := strsearch.Index(xml[searchFrom:], attr)
+		rel := strings.Index(xml[searchFrom:], attr)
 		if rel < 0 {
 			return "", false
 		}
@@ -98,7 +96,7 @@ func ExtractXMLTagInt(xml, tag string) (int64, bool) {
 func findWrapped(haystack, prefix, tag string) int {
 	from := 0
 	for from <= len(haystack) {
-		rel := strsearch.Index(haystack[from:], tag)
+		rel := strings.Index(haystack[from:], tag)
 		if rel < 0 {
 			return -1
 		}
@@ -132,7 +130,7 @@ func FindXMLElement(xml, tag string) (Element, bool) {
 	depth := 0
 	from := 0
 	for {
-		rel := strsearch.Index(xml[from:], tag)
+		rel := strings.Index(xml[from:], tag)
 		if rel < 0 {
 			return Element{}, false
 		}

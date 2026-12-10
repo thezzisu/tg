@@ -8,10 +8,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/xiaotianxt/tg/internal/decode"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/strsearch"
+	"github.com/thezzisu/tg/internal/decode"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
 )
 
 // Order is which end of a message range comes first. Paging counts from
@@ -357,7 +356,7 @@ func readRow(st *sqlcipher.Stmt, vals *[rowColumns]sqlcipher.Value, name2id map[
 func likeMatch(body string, terms []string, matchAny bool) bool {
 	lower := asciiLower(body)
 	for _, t := range terms {
-		if strsearch.Contains(lower, asciiLower(t)) == matchAny {
+		if strings.Contains(lower, asciiLower(t)) == matchAny {
 			return matchAny
 		}
 	}

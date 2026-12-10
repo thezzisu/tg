@@ -14,6 +14,6 @@ session db: OK
 message FTS: OK
 
 session query: team@chatroom
-resolved session: 项目群 (team@chatroom)
+resolved session: Project Team (team@chatroom)
 message table: Msg_adcd19623ae4b1f076f9731d6c37b266
 message rows: 7 across 2 database(s)

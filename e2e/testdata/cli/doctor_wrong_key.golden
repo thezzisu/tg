@@ -10,5 +10,5 @@ source official-account dbs: 1
 message key coverage: 3/3 message dbs
 live message WAL files: 0
 direct source: OK
-session db: ERROR (Cannot decrypt or read schema for session/session.db: file is not a database; run: tg keys --db-dir '<DB_DIR>' --output '<WRONG_KEYS>')
+session db: ERROR (Cannot decrypt or read schema for session/session.db: file is not a database (SQLite code 26); run: tg keys --db-dir '<DB_DIR>' --state-db '<WRONG_KEYS>')
 message FTS: OK

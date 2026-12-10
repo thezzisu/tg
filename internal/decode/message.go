@@ -10,9 +10,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/strsearch"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 // Type is a message type: local_type truncated to 32 bits (sign-wrapped,
@@ -45,32 +44,36 @@ const (
 func TypeOf(localType int64) Type { return Type(int32(localType)) }
 
 var typeLabels = map[Type]string{
-	TypeText:         "文本",
-	TypeImage:        "图片",
-	TypeVoice:        "语音",
-	TypeMail:         "邮件",
-	TypeSticker:      "表情",
-	TypeVideo:        "视频",
-	TypeLink:         "链接/文件/小程序",
-	TypeSystem:       "系统提示",
-	TypeNotification: "通知",
-	TypeRedEnvelope:  "红包",
-	TypeTransfer:     "转账",
-	TypeLocation:     "位置",
-	TypeContactCard:  "名片",
-	TypeFile:         "文件",
-	TypeCall:         "语音/视频通话",
-	TypeExternalCard: "外部联系人",
-	TypeMusic:        "音乐",
-	TypeRevoke:       "撤回消息",
+	TypeText:         "Text",
+	TypeImage:        "Image",
+	TypeVoice:        "Voice",
+	TypeMail:         "Mail",
+	TypeSticker:      "Sticker",
+	TypeVideo:        "Video",
+	TypeLink:         "Link/File/App",
+	TypeSystem:       "System",
+	TypeNotification: "Notification",
+	TypeRedEnvelope:  "Red Packet",
+	TypeTransfer:     "Transfer",
+	TypeLocation:     "Location",
+	TypeContactCard:  "Contact Card",
+	TypeFile:         "File",
+	TypeCall:         "Call",
+	TypeExternalCard: "External Contact",
+	TypeMusic:        "Music",
+	TypeRevoke:       "Recalled",
 }
 
-// Label is the Chinese type name, `未知(<n>)` for unknown types.
+// Label is the human-readable type name, `Unknown(<n>)` for unknown types.
 func (t Type) Label() string {
 	if l, ok := typeLabels[t]; ok {
 		return l
 	}
-	return "未知(" + itoa(int64(t)) + ")"
+	return "Unknown(" + itoa(int64(t)) + ")"
+}
+
+func (t Type) bracketTag() string {
+	return "[" + strings.ToLower(t.Label()) + "]"
 }
 
 // IsSystem reports system notices and recalls, which no account sent.
@@ -111,7 +114,7 @@ func (c Ctx) resolve(id string) string {
 type Message struct {
 	Type        Type
 	Content     string // human-readable text
-	DisplayName string // sender display name; `系统` for system messages
+	DisplayName string // sender display name; `System` for system messages
 }
 
 // Decode renders a raw message.
@@ -126,7 +129,7 @@ func Decode(r Raw, ctx Ctx) Message {
 
 	if t == TypeSystem || t == TypeRevoke {
 		_, clean := ParseSenderPrefix(r.Body)
-		return Message{Type: t, Content: sanitizeDecoded(decodeSystemContent(clean, t)), DisplayName: "系统"}
+		return Message{Type: t, Content: sanitizeDecoded(decodeSystemContent(clean, t)), DisplayName: "System"}
 	}
 
 	if t.isMedia() {
@@ -139,7 +142,7 @@ func Decode(r Raw, ctx Ctx) Message {
 	}
 
 	if r.Body == "" && t != TypeText {
-		return Message{Type: t, Content: sanitizeDecoded("[" + t.Label() + "]"), DisplayName: ctx.SessionName}
+		return Message{Type: t, Content: sanitizeDecoded(t.bracketTag()), DisplayName: ctx.SessionName}
 	}
 
 	sender, clean := ParseSenderPrefix(r.Body)
@@ -172,7 +175,7 @@ func ParseSenderPrefix(body string) (senderID, rest string) {
 		return "", body
 	}
 	prefix := body[:i]
-	isID := strings.HasPrefix(prefix, dict.AccountIDPrefix) || strings.HasPrefix(prefix, "gh_") || isPlainID(prefix)
+	isID := strings.HasPrefix(prefix, paths.AccountIDPrefix) || strings.HasPrefix(prefix, "gh_") || isPlainID(prefix)
 	if isID && len(prefix) >= 3 {
 		return prefix, strings.TrimLeft(body[i+1:], " \n")
 	}
@@ -206,7 +209,7 @@ func decodeMediaContent(t Type, raw string, packed []byte, voiceID int64) string
 		}
 		return ParseImageInfo(raw).Display()
 	}
-	return "[" + t.Label() + "]"
+	return t.bracketTag()
 }
 
 func decodeVoiceContent(raw string, packed []byte, voiceID int64) string {
@@ -224,12 +227,12 @@ func decodeVoiceContent(raw string, packed []byte, voiceID int64) string {
 		return tag
 	}
 	if hasText {
-		return "[语音] " + text
+		return "[voice] " + text
 	}
 	if hasDuration {
-		return "[语音 " + itoa(duration) + "秒]"
+		return "[voice " + itoa(duration) + "s]"
 	}
-	return "[语音]"
+	return "[voice]"
 }
 
 func extractImageDisplay(data []byte) (string, bool) {
@@ -272,7 +275,7 @@ func decodeContentByType(t Type, content string, packed []byte, ctx Ctx) string 
 	case TypeMail:
 		return decodeMailContent(content)
 	case TypeContactCard:
-		return decodeContactCardContent(content, "名片")
+		return decodeContactCardContent(content, "contact card")
 	case TypeLocation:
 		return decodeLocationContent(content)
 	case TypeCall:
@@ -280,11 +283,11 @@ func decodeContentByType(t Type, content string, packed []byte, ctx Ctx) string 
 	case TypeFile:
 		return decodeFileContent(content, packed)
 	case TypeExternalCard:
-		return decodeContactCardContent(content, "外部联系人")
+		return decodeContactCardContent(content, "external contact")
 	case TypeMusic:
 		return decodeMusicContent(content)
 	case TypeRedEnvelope, TypeTransfer:
-		return "[" + t.Label() + "]"
+		return t.bracketTag()
 	}
 	return decodeTextContent(content, ctx)
 }
@@ -319,9 +322,9 @@ func decodeInternalXMLFragment(fragment string, ctx Ctx) (string, bool) {
 	fragment = trimStart(stripDisplayPrefix(fragment))
 	xml := fragment
 	if strings.HasPrefix(fragment, "<?xml") {
-		start := strsearch.Index(fragment, "<msg")
+		start := strings.Index(fragment, "<msg")
 		if start < 0 {
-			start = strsearch.Index(fragment, "<sysmsg")
+			start = strings.Index(fragment, "<sysmsg")
 		}
 		if start < 0 {
 			return "", false
@@ -330,19 +333,19 @@ func decodeInternalXMLFragment(fragment string, ctx Ctx) (string, bool) {
 	}
 
 	if strings.HasPrefix(xml, "&lt;") {
-		return "[消息]", true
+		return "[message]", true
 	}
 	if !strings.HasPrefix(xml, "<msg") && !strings.HasPrefix(xml, "<sysmsg") {
 		return "", false
 	}
 	switch {
-	case strsearch.Contains(xml, "<appmsg"):
+	case strings.Contains(xml, "<appmsg"):
 		return decodeLinkContent(xml, nil, ctx), true
-	case strsearch.Contains(xml, "<img"):
+	case strings.Contains(xml, "<img"):
 		return ParseImageInfo(xml).Display(), true
-	case strsearch.Contains(xml, "<videomsg") || strsearch.Contains(xml, "<video"):
+	case strings.Contains(xml, "<videomsg") || strings.Contains(xml, "<video"):
 		return ParseVideoInfo(xml).Display(), true
-	case strsearch.Contains(xml, "<emoji"):
+	case strings.Contains(xml, "<emoji"):
 		return ParseStickerInfo(xml).Display(), true
 	case strings.HasPrefix(xml, "<sysmsg"):
 		return decodeSystemContent(xml, TypeSystem), true
@@ -355,7 +358,7 @@ func trimEnd(s string) string   { return strings.TrimRightFunc(s, unicode.IsSpac
 
 func stripDisplayPrefix(content string) string {
 	trimmed := trimStart(content)
-	for _, prefix := range []string{"[链接]", "[卡片]", "[小程序]", "[文件]", "[视频]"} {
+	for _, prefix := range []string{"[link]", "[card]", "[mini program]", "[file]", "[video]"} {
 		if rest, ok := strings.CutPrefix(trimmed, prefix); ok {
 			return trimStart(rest)
 		}
@@ -405,7 +408,7 @@ func sanitizeDecoded(content string) string {
 		if start >= 0 {
 			break
 		}
-		start = strsearch.Index(content, needle)
+		start = strings.Index(content, needle)
 	}
 	if start < 0 {
 		start = len(content)
@@ -414,14 +417,14 @@ func sanitizeDecoded(content string) string {
 	marker := content[start:]
 	var replacement string
 	switch {
-	case strsearch.Contains(marker, "<emoji"):
+	case strings.Contains(marker, "<emoji"):
 		replacement = ParseStickerInfo(marker).Display()
-	case strsearch.Contains(marker, "<img") || strsearch.Contains(marker, "&lt;img"):
+	case strings.Contains(marker, "<img") || strings.Contains(marker, "&lt;img"):
 		replacement = "[img]"
-	case strsearch.Contains(marker, "<videomsg") || strsearch.Contains(marker, "<video"):
-		replacement = "[视频]"
+	case strings.Contains(marker, "<videomsg") || strings.Contains(marker, "<video"):
+		replacement = "[video]"
 	default:
-		replacement = "[消息]"
+		replacement = "[message]"
 	}
 	switch prefix {
 	case "":
@@ -464,37 +467,37 @@ func decodeGenericXMLFragment(xml string) string {
 	desc, hasDesc := firstSafeTag(xml, "des", "desc", "content")
 	switch {
 	case hasTitle && hasDesc:
-		return "[消息] " + title + " - " + desc
+		return "[message] " + title + " - " + desc
 	case hasTitle:
-		return "[消息] " + title
+		return "[message] " + title
 	case hasDesc:
-		return "[消息] " + desc
+		return "[message] " + desc
 	}
-	return "[消息]"
+	return "[message]"
 }
 
 func decodeSystemContent(content string, t Type) string {
 	trimmed := trimSpace(content)
 	if trimmed == "" {
-		return "[" + t.Label() + "]"
+		return t.bracketTag()
 	}
 
 	sysmsgType, _ := ExtractXMLAttr(trimmed, "type")
 	if sysmsgType == "revokemsg" || t == TypeRevoke {
 		if revoked, ok := ExtractXMLTag(trimmed, "content"); ok {
-			return "[撤回] " + revoked
+			return "[recalled] " + revoked
 		}
-		return "[撤回]"
+		return "[recalled]"
 	}
 
 	if strings.HasPrefix(trimmed, "<") {
 		if text, ok := safeXMLTag(trimmed, "content"); ok {
 			return text
 		}
-		if generic := decodeGenericXMLFragment(trimmed); generic != "[消息]" {
+		if generic := decodeGenericXMLFragment(trimmed); generic != "[message]" {
 			return generic
 		}
-		return "[" + t.Label() + "]"
+		return t.bracketTag()
 	}
 	return content
 }
@@ -502,9 +505,9 @@ func decodeSystemContent(content string, t Type) string {
 func decodeLinkContent(content string, packed []byte, ctx Ctx) string {
 	if !strings.HasPrefix(trimStart(content), "<") {
 		if len(content) > 200 {
-			return "[链接] " + truncateDisplay(content, 200)
+			return "[link] " + truncateDisplay(content, 200)
 		}
-		return "[链接] " + content
+		return "[link] " + content
 	}
 
 	if IsPatAppMessage(content) {
@@ -520,25 +523,25 @@ func decodeLinkContent(content string, packed []byte, ctx Ctx) string {
 		if info, ok := ParseLinkInfo(content); ok {
 			return displayLinkInfo(info)
 		}
-		return "[链接]"
+		return "[link]"
 	case 33:
 		if info, ok := ParseMiniProgramInfo(content); ok {
 			return info.Display()
 		}
-		return "[小程序]"
+		return "[mini program]"
 	case 36:
 		if info, ok := ParseMiniProgramInfo(content); ok {
 			return info.Display()
 		}
-		return decodeAppCardFallback(subType, "小程序", content)
+		return decodeAppCardFallback(subType, "mini program", content)
 	case 4:
-		return decodeAppCardFallback(subType, "视频", content)
+		return decodeAppCardFallback(subType, "video", content)
 	case 3:
 		title, ok := ExtractXMLTag(content, "title")
 		if !ok {
-			title = "未知歌曲"
+			title = "unknown track"
 		}
-		return "[音乐] " + title
+		return "[music] " + title
 	case 6, 62:
 		return decodeFileContent(content, packed)
 	case 19:
@@ -549,21 +552,21 @@ func decodeLinkContent(content string, packed []byte, ctx Ctx) string {
 		if notice, ok := decodeGroupNoticeContent(content); ok {
 			return notice
 		}
-		return decodeAppCardFallback(subType, "卡片", content)
+		return decodeAppCardFallback(subType, "card", content)
 	case 2000:
 		if transfer, ok := decodeTransfer(content); ok {
 			return transfer
 		}
-		return decodeAppCardFallback(subType, "转账", content)
+		return decodeAppCardFallback(subType, "transfer", content)
 	case 2001:
 		if packet, ok := decodeRedPacket(content); ok {
 			return packet
 		}
-		return decodeAppCardFallback(subType, "红包", content)
+		return decodeAppCardFallback(subType, "red packet", content)
 	case 51:
 		return decodeShortVideoOrLegacyReference(content)
 	}
-	return decodeAppCardFallback(subType, "卡片", content)
+	return decodeAppCardFallback(subType, "card", content)
 }
 
 // appMessageType is the first `<type>` as a number, 0 when absent. Some
@@ -582,9 +585,9 @@ func appMessageType(content string) int64 {
 
 func decodePatContent(content string) string {
 	if title, ok := firstSafeTag(content, "title", "template"); ok && title != "" {
-		return "[拍一拍] " + title
+		return "[pat] " + title
 	}
-	return "[拍一拍]"
+	return "[pat]"
 }
 
 func decodeGroupNoticeContent(content string) (string, bool) {
@@ -596,13 +599,13 @@ func decodeGroupNoticeContent(content string) (string, bool) {
 	if a == "" {
 		return "", false
 	}
-	return "[群公告] " + a, true
+	return "[group notice] " + a, true
 }
 
 func displayLinkInfo(info LinkInfo) string {
 	display := info.Display()
 	url, ok := cleanURLField(info.URL)
-	if !ok || strsearch.Contains(display, url) {
+	if !ok || strings.Contains(display, url) {
 		return display
 	}
 	return display + "\n  " + url
@@ -614,15 +617,15 @@ func decodeShortVideoOrLegacyReference(content string) string {
 	}
 	title, ok := ExtractXMLTag(content, "title")
 	if !ok {
-		title = "聊天记录"
+		title = "Chat History"
 	}
-	return "[引用: " + title + "]"
+	return "[quote: " + title + "]"
 }
 
 func displayShortVideoFeedInfo(info ShortVideoFeedInfo) string {
-	label := "视频号"
+	label := "channel"
 	if info.IsVideo() {
-		label = "视频"
+		label = "video"
 	}
 	title := truncateDisplay(trimSpace(info.Title), 200)
 	desc := truncateDisplay(trimSpace(info.Description), 200)
@@ -639,9 +642,9 @@ func displayShortVideoFeedInfo(info ShortVideoFeedInfo) string {
 	case nickname != "":
 		summary = "@" + nickname
 	default:
-		summary = "视频号内容"
+		summary = "channel post"
 	}
-	if nickname != "" && !strsearch.Contains(summary, nickname) {
+	if nickname != "" && !strings.Contains(summary, nickname) {
 		summary += " - @" + nickname
 	}
 	return "[" + label + "] " + summary
@@ -650,14 +653,14 @@ func displayShortVideoFeedInfo(info ShortVideoFeedInfo) string {
 func decodeAppCardFallback(subType int64, label, content string) string {
 	title, _ := safeXMLTag(content, "title")
 	desc, _ := safeXMLTag(content, "des")
-	if label == "卡片" && subType > 0 {
+	if label == "card" && subType > 0 {
 		label = label + ":" + itoa(subType)
 	}
 	if title == "" {
-		if strings.HasPrefix(label, "卡片:") {
-			title = "未知卡片"
+		if strings.HasPrefix(label, "card:") {
+			title = "unknown card"
 		} else {
-			title = "未知" + label
+			title = "unknown " + label
 		}
 	}
 	display := "[" + label + "] " + title
@@ -701,7 +704,7 @@ type chatHistoryItem struct {
 }
 
 // maxChatHistoryDepth is the deepest forwarded record expanded inside
-// another; deeper ones render as a `[记录]` tag. Each level is a strictly
+// another; deeper ones render as a `[record]` tag. Each level is a strictly
 // smaller slice, so recursion always ends; the bound only keeps hostile
 // input from exhausting the stack.
 const maxChatHistoryDepth = 32
@@ -709,7 +712,7 @@ const maxChatHistoryDepth = 32
 func decodeChatHistoryContent(content string, ctx Ctx) string {
 	title, ok := ExtractXMLTag(content, "title")
 	if !ok {
-		title = "聊天记录"
+		title = "Chat History"
 	}
 	var items []chatHistoryItem
 	if record, ok := ExtractXMLElement(content, "recorditem"); ok {
@@ -736,7 +739,7 @@ func decodeNestedChatHistory(record string, ctx Ctx, depth int) string {
 	}
 	title, ok := ownTag(head, tail, "title")
 	if !ok {
-		title = "聊天记录"
+		title = "Chat History"
 	}
 	items := parseChatHistoryItems(record, ctx, depth)
 	return renderChatHistory(title, items, func() (string, bool) { return ownTag(head, tail, "desc") }, ctx)
@@ -745,12 +748,12 @@ func decodeNestedChatHistory(record string, ctx Ctx, depth int) string {
 func renderChatHistory(title string, items []chatHistoryItem, summary func() (string, bool), ctx Ctx) string {
 	if len(items) == 0 {
 		if desc, ok := summary(); ok {
-			return "[聊天记录] " + title + " - " + desc
+			return "[chat history] " + title + " - " + desc
 		}
-		return "[聊天记录] " + title
+		return "[chat history] " + title
 	}
 	var out strings.Builder
-	out.WriteString("[聊天记录] " + title + " (" + strconv.Itoa(len(items)) + "条)")
+	out.WriteString("[chat history] " + title + " (" + strconv.Itoa(len(items)) + " items)")
 	renderChatHistoryItems(&out, items, ctx)
 	return out.String()
 }
@@ -794,7 +797,7 @@ func parseChatHistoryItem(itemXML string, ctx Ctx, depth int) (chatHistoryItem, 
 	} else if name, ok := ownTag(head, tail, "sourcedisplayname"); ok {
 		item.sourceName = name
 	} else {
-		item.sourceName = "未知"
+		item.sourceName = "Unknown"
 	}
 	item.sourceTime.s, item.sourceTime.ok = ownTag(head, tail, "sourcetime")
 	if item.sourceTime.ok && needsTimestamp(ctx.Bucket) {
@@ -810,7 +813,7 @@ func parseChatHistoryItem(itemXML string, ctx Ctx, depth int) (chatHistoryItem, 
 		if !ok {
 			title, _ = ownTag(head, tail, "title")
 		}
-		item.body = fallbackTagWithTitle("记录", title)
+		item.body = fallbackTagWithTitle("record", title)
 	default:
 		var datatype int64
 		hasDatatype := false
@@ -847,29 +850,29 @@ func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool,
 		case 2:
 			return chatHistoryImageTag(itemXML)
 		case 3:
-			return fallbackTagWithTitle("语音", title)
+			return fallbackTagWithTitle("voice", title)
 		case 4, 15:
-			return fallbackTagWithTitle("视频", title)
+			return fallbackTagWithTitle("video", title)
 		case 5:
-			return fallbackTagWithTitle("链接", title)
+			return fallbackTagWithTitle("link", title)
 		case 6:
-			return fallbackTagWithTitle("位置", title)
+			return fallbackTagWithTitle("location", title)
 		case 8:
-			return fallbackTagWithTitle("文件", title)
+			return fallbackTagWithTitle("file", title)
 		}
 	}
 	switch {
 	case title != "":
 		return decodeEmbeddedHistoryText(title, ctx, depth)
 	case hasDatatype:
-		return "[记录:" + itoa(datatype) + "]"
+		return "[record:" + itoa(datatype) + "]"
 	}
-	return "[记录]"
+	return "[record]"
 }
 
 func decodeEmbeddedHistoryText(value string, ctx Ctx, depth int) string {
 	// Some items carry a nested record as entity-escaped text.
-	if depth < maxChatHistoryDepth && strsearch.Contains(value, "<recordinfo") {
+	if depth < maxChatHistoryDepth && strings.Contains(value, "<recordinfo") {
 		return decodeNestedChatHistory(value, ctx, depth+1)
 	}
 	if !containsInternalXMLMarker(value) {
@@ -879,7 +882,7 @@ func decodeEmbeddedHistoryText(value string, ctx Ctx, depth int) string {
 	if decoded, ok := decodeTextWithInternalXML(value, plain); ok {
 		return decoded
 	}
-	return "[消息]"
+	return "[message]"
 }
 
 func chatHistoryImageTag(itemXML string) string {
@@ -998,7 +1001,7 @@ func decodeQuoteContent(content string, ctx Ctx) string {
 	case reply != "":
 		return reply
 	}
-	return "[引用]"
+	return "[quote]"
 }
 
 func decodeRefermsgContent(refermsg string, ctx Ctx) string {
@@ -1018,7 +1021,7 @@ func decodeRefermsgContent(refermsg string, ctx Ctx) string {
 	var body string
 	switch {
 	case clean == "":
-		body = "[" + refType.Label() + "]"
+		body = refType.bracketTag()
 	case refType == TypeText:
 		body = decodeTextContent(clean, ctx)
 	case refType.isMedia():
@@ -1031,7 +1034,7 @@ func decodeRefermsgContent(refermsg string, ctx Ctx) string {
 			body = decodeTextContent(clean, ctx)
 		}
 	case strings.HasPrefix(trimStart(clean), "<"):
-		body = "[" + refType.Label() + "]"
+		body = refType.bracketTag()
 	default:
 		body = decodeTextContent(clean, ctx)
 	}
@@ -1052,7 +1055,7 @@ func decodeRefermsgSender(refermsg, contentSender string, ctx Ctx) (string, bool
 		senderID, hasID = ExtractXMLTag(refermsg, "chatusr")
 	}
 	if !hasID {
-		if id, ok := ExtractXMLTag(refermsg, "fromusr"); ok && !strsearch.Contains(id, "@chatroom") {
+		if id, ok := ExtractXMLTag(refermsg, "fromusr"); ok && !strings.Contains(id, "@chatroom") {
 			senderID, hasID = id, true
 		}
 	}
@@ -1073,7 +1076,7 @@ func decodeRefermsgSender(refermsg, contentSender string, ctx Ctx) (string, bool
 
 func decodeLocationContent(content string) string {
 	if !strings.HasPrefix(trimStart(content), "<") {
-		return "[位置] " + content
+		return "[location] " + content
 	}
 	pick := func(name string) (string, bool) {
 		if v, ok := ExtractXMLAttr(content, name); ok {
@@ -1082,12 +1085,12 @@ func decodeLocationContent(content string) string {
 		return ExtractXMLTag(content, name)
 	}
 	if poi, ok := pick("poiname"); ok {
-		return "[位置] " + poi
+		return "[location] " + poi
 	}
 	if label, ok := pick("label"); ok {
-		return "[位置] " + label
+		return "[location] " + label
 	}
-	return "[位置] 未知位置"
+	return "[location] unknown location"
 }
 
 func decodeCallContent(content string) string {
@@ -1101,9 +1104,9 @@ func decodeCallContent(content string) string {
 		// holds markup is a container, not a summary: fall through to <duration>.
 		if msg = trimSpace(StripCDATA(msg)); msg != "" && !strings.Contains(msg, "<") {
 			if secs, ok := parseClockDuration(msg); ok {
-				return "[通话] " + formatCallDuration(secs)
+				return "[call] " + formatCallDuration(secs)
 			}
-			return "[通话] " + msg
+			return "[call] " + msg
 		}
 	}
 	secs, ok := ExtractXMLTagInt(content, "duration")
@@ -1116,26 +1119,26 @@ func decodeCallContent(content string) string {
 		}
 	}
 	if !ok || secs <= 0 {
-		return "[通话]"
+		return "[call]"
 	}
-	return "[通话] " + formatCallDuration(secs)
+	return "[call] " + formatCallDuration(secs)
 }
 
-// formatCallDuration renders a call length in seconds as 小时/分/秒, dropping
+// formatCallDuration renders a call length in seconds as h/m/s, dropping
 // leading zero units.
 func formatCallDuration(secs int64) string {
 	if h := secs / 3600; h > 0 {
-		return itoa(h) + "小时" + itoa((secs%3600)/60) + "分" + itoa(secs%60) + "秒"
+		return itoa(h) + "h" + itoa((secs%3600)/60) + "m" + itoa(secs%60) + "s"
 	}
 	if m := secs / 60; m > 0 {
-		return itoa(m) + "分" + itoa(secs%60) + "秒"
+		return itoa(m) + "m" + itoa(secs%60) + "s"
 	}
-	return itoa(secs%60) + "秒"
+	return itoa(secs%60) + "s"
 }
 
 // parseClockDuration reads a clock like "23:39" or "1:02:03" from a call's <msg>
-// summary (ignoring a label prefix such as "Duration:" or "通话时长") and returns
-// the total seconds.
+// summary (ignoring a label prefix such as "Duration:") and returns the total
+// seconds.
 func parseClockDuration(s string) (int64, bool) {
 	fields := strings.Fields(s)
 	for i := len(fields) - 1; i >= 0; i-- {
@@ -1167,9 +1170,9 @@ func parseColonClock(tok string) (int64, bool) {
 func decodeMailContent(content string) string {
 	if !strings.HasPrefix(trimStart(content), "<") {
 		if content == "" {
-			return "[邮件]"
+			return "[mail]"
 		}
-		return "[邮件] " + truncateDisplay(content, 120)
+		return "[mail] " + truncateDisplay(content, 120)
 	}
 	subject, ok := ExtractXMLTag(content, "subject")
 	if !ok {
@@ -1185,13 +1188,13 @@ func decodeMailContent(content string) string {
 	}
 	switch {
 	case summary != "" && sender != "":
-		return "[邮件] " + summary + " - " + sender
+		return "[mail] " + summary + " - " + sender
 	case summary != "":
-		return "[邮件] " + summary
+		return "[mail] " + summary
 	case sender != "":
-		return "[邮件] " + sender
+		return "[mail] " + sender
 	}
-	return "[邮件]"
+	return "[mail]"
 }
 
 func decodeContactCardContent(content, label string) string {
@@ -1216,25 +1219,25 @@ func decodeFileContent(content string, packed []byte) string {
 			return info.Display(packedName)
 		}
 		if packedName != "" {
-			return "[文件] " + packedName
+			return "[file] " + packedName
 		}
-		return "[文件]"
+		return "[file]"
 	}
 
 	name := packedName
 	switch {
 	case name != "":
-	case strsearch.Contains(content, "/"):
+	case strings.Contains(content, "/"):
 		name = content[strings.LastIndexByte(content, '/')+1:]
 	case content != "":
 		name = content
 	default:
-		return "[文件]"
+		return "[file]"
 	}
 	if len(name) > 80 {
-		return "[文件] " + truncateBytes(name, 77) + "..."
+		return "[file] " + truncateBytes(name, 77) + "..."
 	}
-	return "[文件] " + name
+	return "[file] " + name
 }
 
 // truncateBytes cuts s to at most n bytes without splitting a UTF-8
@@ -1262,9 +1265,9 @@ func fileNameFromPacked(data []byte) string {
 
 func decodeMusicContent(content string) string {
 	if content == "" {
-		return "[音乐]"
+		return "[music]"
 	}
-	return "[音乐] " + content
+	return "[music] " + content
 }
 
 // extractVoiceDurationSecs reads a voice message's length, stored in

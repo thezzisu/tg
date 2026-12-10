@@ -12,8 +12,8 @@ import (
 // Decrypted is the plaintext of a V2 .dat file.
 type Decrypted struct {
 	Data []byte
-	// Format is classified from the AES section alone. TGGF means Data still
-	// needs TGGFPartition and an HEVC conversion before export.
+	// Format is classified from the AES section alone. WXGF means Data still
+	// needs WXGFPartition and an HEVC conversion before export.
 	Format Format
 }
 
@@ -93,18 +93,18 @@ func pkcs7Unpad(data []byte) []byte {
 	return data[:len(data)-pad]
 }
 
-// TGGFPartition extracts the HEVC stream inside a TGGF container: the
+// WXGFPartition extracts the HEVC stream inside a WXGF container: the
 // longest NAL run whose start code is preceded by a big-endian u32 length
 // that fits the data, else everything from the first start code.
-func TGGFPartition(data []byte) ([]byte, error) {
-	if p := findTGGFPartition(data); p != nil {
+func WXGFPartition(data []byte) ([]byte, error) {
+	if p := findWXGFPartition(data); p != nil {
 		return p, nil
 	}
-	return nil, errors.New("tggf HEVC partition not found")
+	return nil, errors.New("wxgf HEVC partition not found")
 }
 
-func findTGGFPartition(data []byte) []byte {
-	if DetectExt(data) != "tggf" || len(data) < 8 {
+func findWXGFPartition(data []byte) []byte {
+	if DetectExt(data) != "wxgf" || len(data) < 8 {
 		return nil
 	}
 	start := min(max(int(data[4]), 4), len(data))

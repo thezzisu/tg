@@ -1,16 +1,9 @@
-// Package tg holds files embedded from the repository root.
+// Package tg embeds bundled agent skills from the repository root.
 package tg
 
 import "embed"
 
-// SkillTemplate is the bundled single-file agent skill, written with the
-// public cover name; `tg skills install` renders the real app name into it.
+// BundledSkills holds the `skills/tg-*` skill directories embedded in the binary.
 //
-//go:embed SKILL.md
-var SkillTemplate string
-
-// BundledSkills holds the discovery stub (`skills/`) and version-matched
-// runtime skills and references (`skill-data/`) served by `tg skills`.
-//
-//go:embed skills skill-data
+//go:embed skills
 var BundledSkills embed.FS

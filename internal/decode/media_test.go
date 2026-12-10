@@ -32,7 +32,7 @@ func TestFindXMLElementBalancesNestedTags(t *testing.T) {
 
 func TestDecodeXMLEntities(t *testing.T) {
 	for in, want := range map[string]string{
-		"plain 文本":              "plain 文本",
+		"plain \u6587\u672c":    "plain \u6587\u672c",
 		"a&amp;b":               "a&b",
 		"&amp;lt;x&amp;gt;":     "<x>",
 		"&amp;amp;":             "&amp;",
@@ -56,7 +56,7 @@ func chainedReplace(s string) string {
 }
 
 func TestDecodeXMLEntitiesMatchesChainedReplace(t *testing.T) {
-	pieces := []string{"&", "amp;", "&amp;", "lt;", "gt;", "quot;", "apos;", "&lt", ";", "a", "文", "<"}
+	pieces := []string{"&", "amp;", "&amp;", "lt;", "gt;", "quot;", "apos;", "&lt", ";", "a", "\u6587", "<"}
 	state := uint64(0x2545_f491_4f6c_dd1d)
 	for range 20_000 {
 		state ^= state << 13
@@ -104,7 +104,7 @@ func TestExtractXMLTag(t *testing.T) {
 
 func TestFindWrapped(t *testing.T) {
 	inputs := []string{"", "<a>", "<<a>>", "</a</a>", "<aa><a>", "a><a>", "<a<a>",
-		"<title>文本</title><title>", "<subtype>1</subtype><type>2</type>", "</type><type>"}
+		"<title>\u6587\u672c</title><title>", "<subtype>1</subtype><type>2</type>", "</type><type>"}
 	for _, h := range inputs {
 		for _, tag := range []string{"a", "aa", "type", "title", ""} {
 			for _, prefix := range []string{"<", "</"} {
@@ -164,9 +164,9 @@ func TestParseStickerInfo(t *testing.T) {
 	}
 
 	for xml, want := range map[string]string{
-		`<emoji productid="com.test.pack"><packname>fun</packname><emojibuf>abc</emojibuf></emoji>`: "[表情 fun (含图)]",
-		`<emoji><emojibuf>abc</emojibuf></emoji>`:                                                   "[表情 (含图)]",
-		`<emoji productid="com.test.pack"></emoji>`:                                                 "[表情 pack]",
+		`<emoji productid="com.test.pack"><packname>fun</packname><emojibuf>abc</emojibuf></emoji>`: "[sticker fun (embedded)]",
+		`<emoji><emojibuf>abc</emojibuf></emoji>`:                                                   "[sticker (embedded)]",
+		`<emoji productid="com.test.pack"></emoji>`:                                                 "[sticker pack]",
 	} {
 		info := ParseStickerInfo(xml)
 		if info.Identifier() != "" || info.Display() != want {
@@ -185,7 +185,7 @@ func TestParseImageAndVideoInfo(t *testing.T) {
 		t.Errorf("image without identifier = %+v", info)
 	}
 	video := ParseVideoInfo(`<msg><videomsg playlength="75" cdnthumbwidth="320" cdnthumbheight="240" /></msg>`)
-	if got := video.Display(); got != "[视频 1′15″ 320x240]" {
+	if got := video.Display(); got != "[video 1m15s 320x240]" {
 		t.Errorf("video display = %q", got)
 	}
 }
@@ -195,18 +195,19 @@ func TestParseFileInfo(t *testing.T) {
 	if !ok || info != (FileInfo{Title: "report.pdf", TotalLen: 1536000, FileExt: "pdf"}) {
 		t.Fatalf("info = %+v, %v", info, ok)
 	}
-	if got := info.Display(""); got != "[文件] report.pdf (1.5MB)" {
+	if got := info.Display(""); got != "[file] report.pdf (1.5MB)" {
 		t.Errorf("display = %q", got)
 	}
-	if got := (FileInfo{FileExt: ".zip"}).Display(" "); got != "[文件] 未知文件.zip" {
+	if got := (FileInfo{FileExt: ".zip"}).Display(" "); got != "[file] unknown_file.zip" {
 		t.Errorf("unnamed display = %q", got)
 	}
 }
 
 func TestMediaType(t *testing.T) {
-	short := `<msg><appmsg><title>当前版本不支持展示该内容，请升级至最新版本。</title><type>51</type><finderFeed><feedType>4</feedType><title><![CDATA[Short Title]]></title><nickname><![CDATA[Alice]]></nickname><desc><![CDATA[short clip]]></desc><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>`
+	upgradeTitle := "\u4e0d\u652f\u6301\u5c55\u793a\u8be5\u5185\u5bb9\uff0c\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u3002"
+	short := `<msg><appmsg><title>` + upgradeTitle + `</title><type>51</type><finderFeed><feedType>4</feedType><title><![CDATA[Short Title]]></title><nickname><![CDATA[Alice]]></nickname><desc><![CDATA[short clip]]></desc><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>`
 	legacy51 := `<msg><appmsg><title>Chat History</title><type>51</type></appmsg></msg>`
-	pat := `<msg><appmsg><title>我拍了拍 "Bob"</title><type>62</type><appattach><totallen>0</totallen></appattach><patinfo><template>我拍了拍 "${tgid_bob}"</template></patinfo></appmsg></msg>`
+	pat := `<msg><appmsg><title>I nudged "Bob"</title><type>62</type><appattach><totallen>0</totallen></appattach><patinfo><template>I nudged "${wxid_bob}"</template></patinfo></appmsg></msg>`
 	for _, tc := range []struct {
 		localType int64
 		body      string
@@ -238,12 +239,13 @@ func TestMediaType(t *testing.T) {
 }
 
 func TestParseShortVideoFeedInfo(t *testing.T) {
-	info, ok := ParseShortVideoFeedInfo(`<msg><appmsg><title>当前版本不支持展示该内容，请升级至最新版本。</title><type>51</type><finderFeed><feedType>4</feedType><title><![CDATA[Short Title]]></title><nickname><![CDATA[Alice]]></nickname><desc><![CDATA[short clip]]></desc><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>`)
+	upgradeTitle := "\u4e0d\u652f\u6301\u5c55\u793a\u8be5\u5185\u5bb9\uff0c\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u3002"
+	info, ok := ParseShortVideoFeedInfo(`<msg><appmsg><title>` + upgradeTitle + `</title><type>51</type><finderFeed><feedType>4</feedType><title><![CDATA[Short Title]]></title><nickname><![CDATA[Alice]]></nickname><desc><![CDATA[short clip]]></desc><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>`)
 	if !ok || info.Title != "Short Title" || info.Nickname != "Alice" || info.Description != "short clip" || !info.IsVideo() {
 		t.Errorf("info = %+v, %v", info, ok)
 	}
 	// The upgrade placeholder is not a title.
-	info, ok = ParseShortVideoFeedInfo(`<msg><appmsg><title>当前版本不支持展示该内容，请升级至最新版本。</title><type>51</type><finderFeed><feedType>4</feedType><nickname>Alice</nickname><desc>short clip</desc><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>`)
+	info, ok = ParseShortVideoFeedInfo(`<msg><appmsg><title>` + upgradeTitle + `</title><type>51</type><finderFeed><feedType>4</feedType><nickname>Alice</nickname><desc>short clip</desc><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>`)
 	if !ok || info.Title != "" || info.Description != "short clip" {
 		t.Errorf("placeholder info = %+v, %v", info, ok)
 	}
@@ -284,9 +286,9 @@ func TestFormatFileSize(t *testing.T) {
 
 func TestSanitizeFilename(t *testing.T) {
 	for in, want := range map[string]string{
-		"群聊 A/B:c-d_e.txt": "群聊_A_B_c-d_e_txt",
-		"Ⅻ²":               "Ⅻ²",
-		"":                 "",
+		"\u7fa4\u804a A/B:c-d_e.txt": "\u7fa4\u804a_A_B_c-d_e_txt",
+		"\u216b\u00b2":               "\u216b\u00b2",
+		"":                           "",
 	} {
 		if got := SanitizeFilename(in); got != want {
 			t.Errorf("SanitizeFilename(%q) = %q; want %q", in, got, want)
@@ -315,7 +317,7 @@ func TestParsePacked(t *testing.T) {
 
 	video := []byte{8, 1, 34, 6, 32, 0xf0, 0x01, 40, 0x80, 0x02}
 	v2, ok = ParsePackedV2(video)
-	if !ok || v2.Video == nil || v2.Video.Display() != "[视频 256x240]" {
+	if !ok || v2.Video == nil || v2.Video.Display() != "[video 256x240]" {
 		t.Errorf("video = %+v, %v", v2, ok)
 	}
 

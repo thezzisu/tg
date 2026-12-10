@@ -4,11 +4,11 @@ import (
 	"slices"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/resolve"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/resolve"
+	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 // ReadOptions selects one page of a session's messages.

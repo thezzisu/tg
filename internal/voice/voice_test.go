@@ -11,11 +11,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
+	"github.com/thezzisu/tg/internal/env"
 )
 
-func nativeFixture() []byte { return append(slices.Clone(dict.NativeVoiceHeader), " payload"...) }
+func nativeFixture() []byte { return append(slices.Clone(NativeVoiceHeader), " payload"...) }
 
 // validNativeToneHex is a real 40 ms (2 x 20 ms packets, 960 samples @ 24 kHz)
 // 440 Hz sine wave encoded as a native voice stream with the 0x02 pad prefix.
@@ -45,7 +44,7 @@ func TestSniff(t *testing.T) {
 		{"two pad bytes is raw", append([]byte{2, 2}, native...), append([]byte{2, 2}, native...), Raw},
 		{"amr", []byte("#!AMR\nxx"), []byte("#!AMR\nxx"), Amr},
 		{"raw", []byte{1}, []byte{1}, Raw},
-		{"header only", dict.NativeVoiceHeader, dict.NativeVoiceHeader, NativeEncoded},
+		{"header only", NativeVoiceHeader, NativeVoiceHeader, NativeEncoded},
 	}
 	for _, c := range cases {
 		p, ok := Sniff(c.data)
@@ -56,7 +55,7 @@ func TestSniff(t *testing.T) {
 	if _, ok := Sniff(nil); ok {
 		t.Error("empty blob sniffed")
 	}
-	if NativeEncoded.Ext() != "voice" || Amr.Ext() != "amr" || Raw.Ext() != "aud" {
+	if NativeEncoded.Ext() != "silk" || Amr.Ext() != "amr" || Raw.Ext() != "aud" {
 		t.Error("extensions changed")
 	}
 }
@@ -110,10 +109,10 @@ func TestBuiltInDecodeWAV(t *testing.T) {
 		t.Fatalf("built-in Export = %+v, %v", res, err)
 	}
 
-	// Corrupt/non-frame bytes after the magic fail cleanly and fall back to .voice.
+	// Corrupt/non-frame bytes after the magic fail cleanly and fall back to .silk.
 	corrupt, _ := Sniff(nativeFixture())
 	res2, err := Export(corrupt, &d, func(ext string) string { return filepath.Join(out, "bad."+ext) })
-	if err != nil || res2.Outcome != Native || filepath.Ext(res2.Path) != ".voice" || res2.Reason == nil {
+	if err != nil || res2.Outcome != Native || filepath.Ext(res2.Path) != ".silk" || res2.Reason == nil {
 		t.Fatalf("corrupt fallback Export = %+v, %v", res2, err)
 	}
 }
@@ -124,7 +123,7 @@ func fakeDecoder(t *testing.T, body string) *Decoder {
 		t.Skip("fake decoder uses /bin/sh")
 	}
 	dir := t.TempDir()
-	p := filepath.Join(dir, dict.NativeVoiceDecoderCommand)
+	p := filepath.Join(dir, "fake-voice-decoder")
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +145,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 [ "$wav" = 1 ] && [ "$rate" = 24000 ] && [ "$tolerant" = skip ] || exit 3
-case "$in" in *.voice) ;; *) exit 4 ;; esac
+case "$in" in *.silk) ;; *) exit 4 ;; esac
 `
 	goodWAV = `printf 'RIFF....WAVE................................' > "$out"
 `
@@ -161,11 +160,11 @@ func TestExport(t *testing.T) {
 		ext     string
 	}{
 		{"decoded", parseArgs + goodWAV, WAV, "wav"},
-		{"decoder fails after partial output", parseArgs + "printf partial > \"$out\"\nexit 1\n", Native, "voice"},
-		{"decoder writes nothing", "exit 0\n", Native, "voice"},
-		{"decoder writes an invalid header", parseArgs + "printf 'not a wav file' > \"$out\"\n", Native, "voice"},
-		{"short header", parseArgs + "printf 'RIFF....WAVE' > \"$out\"\n", Native, "voice"},
-		{"no decoder", "", Native, "voice"},
+		{"decoder fails after partial output", parseArgs + "printf partial > \"$out\"\nexit 1\n", Native, "silk"},
+		{"decoder writes nothing", "exit 0\n", Native, "silk"},
+		{"decoder writes an invalid header", parseArgs + "printf 'not a wav file' > \"$out\"\n", Native, "silk"},
+		{"short header", parseArgs + "printf 'RIFF....WAVE' > \"$out\"\n", Native, "silk"},
+		{"no decoder", "", Native, "silk"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

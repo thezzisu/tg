@@ -210,5 +210,3 @@ func CheckPrivateAccess(path string, info fs.FileInfo, _ fs.FileMode) error {
 	}
 	return nil
 }
-
-func RestoreInvokingUserOwnership(string) error { return nil }

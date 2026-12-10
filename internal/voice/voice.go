@@ -13,11 +13,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/paths"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/sqlcipher"
 )
+
+// NativeVoiceHeader starts a SILK v3 voice payload.
+var NativeVoiceHeader = []byte("#!SILK_V3")
 
 // Format is what a voice payload's leading bytes say it is.
 type Format int
@@ -35,7 +37,7 @@ const (
 func (f Format) Ext() string {
 	switch f {
 	case NativeEncoded:
-		return "voice"
+		return "silk"
 	case Amr:
 		return "amr"
 	default:
@@ -58,9 +60,9 @@ func Sniff(data []byte) (Payload, bool) {
 	switch {
 	case len(data) == 0:
 		return Payload{}, false
-	case bytes.HasPrefix(data, dict.NativeVoiceHeader):
+	case bytes.HasPrefix(data, NativeVoiceHeader):
 		return Payload{data, NativeEncoded}, true
-	case len(data) > 1 && bytes.HasPrefix(data[1:], dict.NativeVoiceHeader):
+	case len(data) > 1 && bytes.HasPrefix(data[1:], NativeVoiceHeader):
 		return Payload{data[1:], NativeEncoded}, true
 	case bytes.HasPrefix(data, amrHeader):
 		return Payload{data, Amr}, true
@@ -143,7 +145,7 @@ const wavHeaderLen = 44
 // DecodeWAV decodes a native voice payload into a WAV file at dest,
 // replacing any earlier file. When BuiltIn is set, decoding happens entirely
 // in memory with no temporary files. Otherwise, the external override protocol
-// `<decoder> decode -i <in>.voice -o <dest> --sample-rate 24000 --tolerant skip --wav`
+// `<decoder> decode -i <in>.silk -o <dest> --sample-rate 24000 --tolerant skip --wav`
 // is used.
 func (d Decoder) DecodeWAV(native []byte, dest string) error {
 	if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -163,7 +165,7 @@ func (d Decoder) DecodeWAV(native []byte, dest string) error {
 		return ErrNoDecoder
 	}
 
-	in, err := paths.CreatePrivateTempFile(d.TempDir, "tg-voice-*.voice")
+	in, err := paths.CreatePrivateTempFile(d.TempDir, "tg-voice-*.silk")
 	if err != nil {
 		return fmt.Errorf("create temporary native voice file: %w", err)
 	}

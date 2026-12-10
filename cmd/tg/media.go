@@ -5,12 +5,11 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/xiaotianxt/tg/internal/decode"
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/media"
-	"github.com/xiaotianxt/tg/internal/render"
-	"github.com/xiaotianxt/tg/internal/resolve"
+	"github.com/thezzisu/tg/internal/decode"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/media"
+	"github.com/thezzisu/tg/internal/render"
+	"github.com/thezzisu/tg/internal/resolve"
 )
 
 // runMedia saves each cached image id of one chat and prints one line per
@@ -68,7 +67,7 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 		}
 		fmt.Fprintf(bw, "%s  %s  %s  %s\n", id, img.Variant, size, path)
 		if img.Variant == "thumbnail" {
-			fmt.Fprintln(bw, dict.RenderAppNames("  only the thumbnail is cached; open the image in Telegram to download it, then retry"))
+			fmt.Fprintln(bw, "  only the thumbnail is cached; open the image in the desktop client to download it, then retry")
 		}
 	}
 	if jsonMode {

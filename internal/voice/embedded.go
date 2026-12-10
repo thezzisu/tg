@@ -12,7 +12,8 @@ import (
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
-//go:embed wasm/voice.wasm
+//go:generate ../../wasm/silk/build.sh
+//go:embed voice.wasm
 var voiceWASM []byte
 
 type wasmEngine struct {

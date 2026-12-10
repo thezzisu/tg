@@ -8,17 +8,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/xiaotianxt/tg/internal/capture"
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/history"
-	"github.com/xiaotianxt/tg/internal/mcp"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/render"
-	"github.com/xiaotianxt/tg/internal/resolve"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/capture"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/history"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/render"
+	"github.com/thezzisu/tg/internal/resolve"
+	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 func envTruthy(val string) bool {
@@ -32,23 +30,23 @@ func envTruthy(val string) bool {
 
 // sourceFlags are the flags every data command takes.
 type sourceFlags struct {
-	dbDir string
-	keys  string
-	jobs  uint
+	dbDir   string
+	stateDB string
+	jobs    uint
 }
 
 func addSource(cmd *cobra.Command, e env.Env) *sourceFlags {
 	s := &sourceFlags{}
 	f := cmd.Flags()
 	f.StringVar(&s.dbDir, "db-dir", "", "Path to encrypted source databases (auto-detected if omitted)")
-	f.StringVar(&s.keys, "keys", e.KeysPath(), "Path to all_keys.json")
+	f.StringVar(&s.stateDB, "state-db", e.StateDBPath(), "Path to tg state database")
 	f.UintVar(&s.jobs, "jobs", 0, "Number of parallel jobs (0 = auto)")
 	_ = cmd.MarkFlagDirname("db-dir")
-	_ = cmd.MarkFlagFilename("keys")
+	_ = cmd.MarkFlagFilename("state-db")
 	return s
 }
 
-func (s *sourceFlags) open() (*store.Store, error) { return store.Discover(s.dbDir, s.keys) }
+func (s *sourceFlags) open() (*store.Store, error) { return store.Discover(s.dbDir, s.stateDB) }
 
 // usageError forces exit code 2 for argument-shape errors returned inside RunE.
 type usageError struct{ err error }
@@ -102,7 +100,7 @@ func newRoot(e env.Env) (*cobra.Command, *bool) {
 	jsonMode := envTruthy(e.Var("TG_JSON"))
 	root := &cobra.Command{
 		Use:           "tg",
-		Short:         dict.RenderAppNames("Read Telegram messages from local databases"),
+		Short:         "Read messages from local desktop databases",
 		Version:       version,
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -117,7 +115,7 @@ func newRoot(e env.Env) (*cobra.Command, *bool) {
 	root.AddCommand(
 		keysCmd(e, &jsonMode), sessionsCmd(e, &jsonMode, history.AllSessions), sessionsCmd(e, &jsonMode, history.UnreadSessions),
 		membersCmd(e, &jsonMode), doctorCmd(e, &jsonMode), messagesCmd(e, &jsonMode), searchCmd(e, &jsonMode),
-		queryCmd(e, &jsonMode), mediaCmd(e, &jsonMode), exportCmd(e, &jsonMode), mcpCmd(e), skillsCmd(e, &jsonMode),
+		queryCmd(e, &jsonMode), mediaCmd(e, &jsonMode), exportCmd(e, &jsonMode), skillsCmd(e, &jsonMode),
 		completionsCmd(root),
 	)
 	return root, &jsonMode
@@ -125,9 +123,8 @@ func newRoot(e env.Env) (*cobra.Command, *bool) {
 
 func keysCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var timeout, jobs uint
-	var dbDir, output string
+	var dbDir, stateDB string
 	method := newEnum("auto", "auto", "login", "lldb-login")
-	method.aliases = map[string]string{"lldb-cold": "lldb-login", "gdb-login": "lldb-login"}
 	cmd := &cobra.Command{
 		Use:       "keys [method]",
 		Short:     "Refresh DB encryption keys from cached or captured account material",
@@ -152,15 +149,15 @@ func keysCmd(e env.Env, jsonMode *bool) *cobra.Command {
 			ctx, stop := signalContext()
 			defer stop()
 			res, err := capture.Run(ctx, e, capture.Options{
-				Method: m, Timeout: int(timeout), Jobs: int(jobs), DBDir: dbDir, Output: output,
+				Method: m, Timeout: int(timeout), Jobs: int(jobs), DBDir: dbDir, StateDB: stateDB,
 			})
 			if err != nil {
 				return err
 			}
 			if *jsonMode {
-				return render.WriteJSON(os.Stdout, map[string]any{"keys_path": res.KeysPath})
+				return render.WriteJSON(os.Stdout, map[string]any{"state_db": res.StateDBPath})
 			}
-			_, err = fmt.Fprintf(os.Stdout, "密钥已保存到:%s\n", res.KeysPath)
+			_, err = fmt.Fprintf(os.Stdout, "Keys saved to: %s\n", res.StateDBPath)
 			return err
 		}),
 	}
@@ -169,7 +166,9 @@ func keysCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	f.Var(method, "method", "Key extraction method, or pass it as an argument [possible values: auto, login, lldb-login]")
 	f.UintVar(&jobs, "jobs", 0, "Number of parallel key-derivation jobs (0 = auto)")
 	f.StringVar(&dbDir, "db-dir", "", "Path to encrypted source databases (auto-detected if omitted)")
-	f.StringVar(&output, "output", e.KeysPath(), "Output path for database keys")
+	f.StringVar(&stateDB, "state-db", e.StateDBPath(), "Path to tg state database")
+	_ = cmd.MarkFlagDirname("db-dir")
+	_ = cmd.MarkFlagFilename("state-db")
 	_ = cmd.RegisterFlagCompletionFunc("method", cobra.FixedCompletions([]string{"auto", "login", "lldb-login"}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
@@ -268,7 +267,7 @@ func doctorCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "doctor [SESSION]",
 		Short: "Diagnose tg setup and optionally a specific chat",
-		Long:  "Diagnose tg setup and optionally a specific chat\n\nSESSION: Optional session username (tgid_xxx) or display name to inspect",
+		Long:  "Diagnose tg setup and optionally a specific chat\n\nSESSION: Optional session username (wxid_xxx) or display name to inspect",
 		Args:  cobra.MaximumNArgs(1),
 	}
 	src := addSource(cmd, e)
@@ -279,18 +278,15 @@ func doctorCmd(e env.Env, jsonMode *bool) *cobra.Command {
 func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var limit, offset uint
 	var search, sender, since string
-	var allTime, tail, head, anonymous bool
+	var allTime, head, anonymous bool
 	bucket := newEnum("1m", tgtime.BucketValues...)
 	cmd := &cobra.Command{
 		Use:   "messages SESSION",
 		Short: "Read messages from a specific session",
-		Long:  "Read messages from a specific session\n\nSESSION: Session username (tgid_xxx) or display name to search",
+		Long:  "Read messages from a specific session\n\nSESSION: Session username (wxid_xxx) or display name to search",
 		Args:  cobra.ExactArgs(1),
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			if err := conflicts(cmd, "since", "all-time"); err != nil {
-				return err
-			}
-			return conflicts(cmd, "head", "tail")
+			return conflicts(cmd, "since", "all-time")
 		},
 	}
 	src := addSource(cmd, e)
@@ -301,7 +297,6 @@ func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	f.StringVar(&sender, "sender", "", "Only messages from this sender: me, an account id, or a name as shown")
 	f.StringVar(&since, "since", "", "Show messages after this time (ISO 8601 or relative: 5min, 1h, today)")
 	f.BoolVar(&allTime, "all-time", false, "Show the full history instead of the default latest 50 messages")
-	f.BoolVar(&tail, "tail", false, "Read from the newest end (the default; accepted for older scripts)")
 	f.BoolVar(&head, "head", false, "Show earliest messages instead of the default latest messages")
 	f.Var(bucket, "time-bucket", "Timestamp grouping for output: 1m/1min, 1h, 1d, 1mo, 1y, full, or none")
 	f.BoolVar(&anonymous, "anonymous", false, "Use group/member public names instead of your contact remarks")
@@ -347,7 +342,7 @@ func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 func searchCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var limit uint
 	var since string
-	var allTime, anonymous bool
+	var anonymous bool
 	cmd := &cobra.Command{
 		Use:   "search QUERY",
 		Short: "Search across all sessions",
@@ -358,7 +353,6 @@ func searchCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	f := cmd.Flags()
 	f.UintVar(&limit, "limit", 20, "Number of results")
 	f.StringVar(&since, "since", "", "Show matches after this time (ISO 8601 or relative: 5min, 1h, today)")
-	f.BoolVar(&allTime, "all-time", false, "Search the full history (the default; accepted for older scripts)")
 	f.BoolVar(&anonymous, "anonymous", false, "Use public names instead of your contact remarks in output")
 	cmd.RunE = run(func(_ *cobra.Command, args []string) error {
 		if limit == 0 {
@@ -403,7 +397,7 @@ func queryCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	}
 	src := addSource(cmd, e)
 	f := cmd.Flags()
-	f.StringVar(&session, "session", "", "Optional session username (tgid_xxx) or display name to search within")
+	f.StringVar(&session, "session", "", "Optional session username (wxid_xxx) or display name to search within")
 	f.BoolVar(&official, "official", false, "Also search official-account messages (articles and service notices such as payment receipts) when no --session is given")
 	f.StringArrayVar(&contains, "contains", nil, "Keyword that must appear in message text; repeat for multiple keywords")
 	f.StringArrayVar(&notContains, "not", nil, "Keyword that must not appear in message text; repeat for multiple keywords")
@@ -425,7 +419,7 @@ func queryCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	_ = cmd.RegisterFlagCompletionFunc("order", cobra.FixedCompletions(order.allowed, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("match-mode", cobra.FixedCompletions(match.allowed, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("format", cobra.FixedCompletions(format.allowed, cobra.ShellCompDirectiveNoFileComp))
-	cmd.RunE = run(func(*cobra.Command, []string) error {
+	cmd.RunE = run(func(cmd *cobra.Command, _ []string) error {
 		return runQuery(e, src, queryFlags{
 			session: session, sender: sender, since: since, until: until, fields: fields,
 			contains: contains, not: notContains, rawContains: rawContains, has: has.values,
@@ -443,7 +437,7 @@ func mediaCmd(e env.Env, jsonMode *bool) *cobra.Command {
 		Use:   "media SESSION ID...",
 		Short: "Save cached images from one chat as viewable files and print their paths",
 		Long: "Save cached images from one chat as viewable files and print their paths\n\n" +
-			"SESSION: Session username (tgid_xxx) or display name to search\nID: Media ids from [img:<id>]; the whole tag is accepted too",
+			"SESSION: Session username (wxid_xxx) or display name to search\nID: Media ids from [img:<id>]; the whole tag is accepted too",
 		Args: cobra.MinimumNArgs(2),
 	}
 	src := addSource(cmd, e)
@@ -460,7 +454,7 @@ func exportCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "export SESSION",
 		Short: "Export a complete chat archive",
-		Long:  "Export a complete chat archive\n\nSESSION: Session username (tgid_xxx) or display name to search",
+		Long:  "Export a complete chat archive\n\nSESSION: Session username (wxid_xxx) or display name to search",
 		Args:  cobra.ExactArgs(1),
 	}
 	src := addSource(cmd, e)
@@ -472,90 +466,12 @@ func exportCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	return cmd
 }
 
-func mcpCmd(e env.Env) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "mcp",
-		Short: "Serve or invoke read-only MCP tools (stdio, call, or HTTP with OAuth)",
-		Args:  cobra.NoArgs,
-	}
-	var remotePolicy bool
-	stdio := &cobra.Command{Use: "stdio", Short: "Serve MCP over stdin/stdout for a local client", Args: cobra.NoArgs}
-	stdioSrc := addSource(stdio, e)
-	stdio.RunE = run(func(*cobra.Command, []string) error { return runMCPStdio(e, stdioSrc, remotePolicy) })
-	stdio.Flags().BoolVar(&remotePolicy, "remote-policy", false, "Apply the remote policy from ~/.tg/mcp/config.json")
-
-	var callRemotePolicy bool
-	call := &cobra.Command{
-		Use:       "call TOOL [ARGUMENTS_JSON | -]",
-		Short:     "Run one MCP tool call directly and print its JSON result",
-		Args:      cobra.RangeArgs(1, 2),
-		ValidArgs: []string{"list_sessions", "list_unread", "read_messages", "search_messages", "query_messages", "list_members", "get_media", "diagnose"},
-	}
-	callSrc := addSource(call, e)
-	call.Flags().BoolVar(&callRemotePolicy, "remote-policy", false, "Apply the remote policy from ~/.tg/mcp/config.json")
-	call.RunE = run(func(_ *cobra.Command, args []string) error {
-		return runMCPCall(e, callSrc, callRemotePolicy, args)
-	})
-
-	var publicURL string
-	var redirectURIs []string
-	var passphraseStdin bool
-	listen := &addrValue{withIP: true}
-	trustedProxy := &addrValue{}
-	initCmd := &cobra.Command{Use: "init", Short: "Create or update the remote-mode config and owner passphrase", Args: cobra.NoArgs,
-		RunE: run(func(*cobra.Command, []string) error {
-			return runMCPInit(e, publicURL, listen, trustedProxy, redirectURIs, passphraseStdin)
-		})}
-	fi := initCmd.Flags()
-	fi.StringVar(&publicURL, "public-url", "", "Public HTTPS origin clients connect to, e.g. https://mcp.example.com")
-	fi.Var(listen, "listen", "Loopback or tailnet address to listen on, e.g. 100.64.0.5:8765")
-	fi.Var(trustedProxy, "trusted-proxy", "Reverse proxy address whose X-Forwarded-For is trusted")
-	fi.StringArrayVar(&redirectURIs, "redirect-uri", nil, "Extra OAuth redirect URI to accept (repeatable), e.g. for MCP Inspector")
-	fi.BoolVar(&passphraseStdin, "passphrase-stdin", false, "Read a new owner passphrase from the first line of stdin")
-
-	serve := &cobra.Command{Use: "serve", Short: "Serve MCP over HTTP with OAuth; requires `tg mcp init`", Args: cobra.NoArgs}
-	serveSrc := addSource(serve, e)
-	serve.RunE = run(func(*cobra.Command, []string) error { return runMCPServe(e, serveSrc) })
-
-	status := &cobra.Command{Use: "status", Short: "Show the remote config and connected clients", Args: cobra.NoArgs,
-		RunE: run(func(*cobra.Command, []string) error { return mcp.Status(e, os.Stdout) })}
-
-	var client string
-	var all bool
-	revoke := &cobra.Command{
-		Use: "revoke", Short: "Revoke OAuth clients and their tokens", Args: cobra.NoArgs,
-		RunE: run(func(*cobra.Command, []string) error {
-			return mcp.Revoke(e, mcp.RevokeOptions{Client: client, All: all}, os.Stdout)
-		}),
-		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			if err := conflicts(cmd, "client", "all"); err != nil {
-				return err
-			}
-			if !cmd.Flags().Changed("client") && !cmd.Flags().Changed("all") {
-				return errors.New("the following required arguments were not provided: --client <CLIENT>")
-			}
-			return nil
-		},
-	}
-	revoke.Flags().StringVar(&client, "client", "", "Client id to revoke")
-	revoke.Flags().BoolVar(&all, "all", false, "Revoke every client")
-
-	var auditSince string
-	audit := &cobra.Command{Use: "audit", Short: "Print recent tool calls from the audit log (no message content is logged)", Args: cobra.NoArgs,
-		RunE: run(func(*cobra.Command, []string) error { return runMCPAudit(e, auditSince) })}
-	audit.Flags().StringVar(&auditSince, "since", "1d", "Only entries after this time (ISO 8601 or relative: 1h, 1d, today)")
-
-	cmd.AddCommand(stdio, call, initCmd, serve, status, revoke, audit)
-	return cmd
-}
-
 func skillsCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "skills",
-		Aliases: []string{"skill"},
-		Short:   "List, read, or install bundled AI agent skills",
-		Args:    cobra.NoArgs,
-		RunE:    run(func(*cobra.Command, []string) error { return runSkillsList(e, *jsonMode) }),
+		Use:   "skills",
+		Short: "List or read bundled AI agent skills",
+		Args:  cobra.NoArgs,
+		RunE:  run(func(*cobra.Command, []string) error { return runSkillsList(e, *jsonMode) }),
 	}
 
 	list := &cobra.Command{
@@ -570,13 +486,13 @@ func skillsCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	get := &cobra.Command{
 		Use:       "get [NAME...]",
 		Short:     "Output a skill's full content or specific references",
-		ValidArgs: []string{"core", "export", "group-audit", "mcp-setup"},
+		ValidArgs: []string{"core", "export", "group-audit"},
 		RunE: run(func(_ *cobra.Command, args []string) error {
 			return runSkillsGet(e, args, getAll, full, refs, *jsonMode)
 		}),
 	}
 	gf := get.Flags()
-	gf.BoolVar(&getAll, "all", false, "Output every visible skill")
+	gf.BoolVar(&getAll, "all", false, "Output every skill")
 	gf.BoolVar(&full, "full", false, "Include references and templates alongside the skill")
 	gf.StringArrayVar(&refs, "ref", nil, "Output only the named reference or template (repeatable)")
 
@@ -584,27 +500,13 @@ func skillsCmd(e env.Env, jsonMode *bool) *cobra.Command {
 		Use:       "path [NAME]",
 		Short:     "Print the active skills source or path for a skill",
 		Args:      cobra.MaximumNArgs(1),
-		ValidArgs: []string{"core", "export", "group-audit", "mcp-setup"},
+		ValidArgs: []string{"core", "export", "group-audit"},
 		RunE: run(func(_ *cobra.Command, args []string) error {
 			return runSkillsPath(e, args, *jsonMode)
 		}),
 	}
 
-	var dir string
-	var stub bool
-	install := &cobra.Command{
-		Use:   "install",
-		Short: "Install the local SKILL.md generated from tg's bundled template",
-		Args:  cobra.NoArgs,
-		RunE: run(func(*cobra.Command, []string) error {
-			return runSkillsInstall(e, dir, stub, *jsonMode)
-		}),
-	}
-	install.Flags().StringVar(&dir, "dir", "", "Skill directory to write; defaults to $CODEX_HOME/skills/tg or ~/.codex/skills/tg")
-	install.Flags().BoolVar(&stub, "stub", false, "Install the thin discovery stub that points agents to `tg skills get core`")
-	_ = install.MarkFlagDirname("dir")
-
-	cmd.AddCommand(list, get, pathCmd, install)
+	cmd.AddCommand(list, get, pathCmd)
 	return cmd
 }
 

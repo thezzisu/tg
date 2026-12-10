@@ -5,22 +5,17 @@ package env
 
 import (
 	"os"
-	"os/user"
-	"path/filepath"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 // Env is everything tg reads from its process environment.
 type Env struct {
-	// Home is $HOME of the process.
+	// Home is the user's home directory.
 	Home string
-	// UserHome is the invoking user's home: $SUDO_USER's home under sudo,
-	// else Home. Client data lives here even when tg runs as root.
-	UserHome string
-	// StateDir is $TG_HOME or ~/.tg.
-	StateDir string
+	// StateDB is $TG_STATE_DB or the platform's default tg state.db path.
+	StateDB string
 	// TempDir is os.TempDir().
 	TempDir string
 	// Loc is the local time zone used for parsing and display.
@@ -34,20 +29,13 @@ type Env struct {
 // FromProcess reads the real process environment.
 func FromProcess() Env {
 	home, _ := os.UserHomeDir()
-	userHome := home
-	if name := os.Getenv("SUDO_USER"); name != "" {
-		if u, err := user.Lookup(name); err == nil && u.HomeDir != "" {
-			userHome = u.HomeDir
-		}
-	}
 	return Env{
-		Home:     home,
-		UserHome: userHome,
-		StateDir: paths.StateDir(),
-		TempDir:  os.TempDir(),
-		Loc:      time.Local,
-		Now:      time.Now,
-		Getenv:   os.Getenv,
+		Home:    home,
+		StateDB: paths.StateDBPathFor(home, os.Getenv),
+		TempDir: os.TempDir(),
+		Loc:     time.Local,
+		Now:     time.Now,
+		Getenv:  os.Getenv,
 	}
 }
 
@@ -59,14 +47,10 @@ func (e Env) Var(name string) string {
 	return e.Getenv(name)
 }
 
-// Tool finds an external tool: the override variable when set, else
-// paths.FindTool(name). It returns "" when neither exists.
-func (e Env) Tool(overrideVar, name string) string {
-	if v := e.Var(overrideVar); v != "" {
-		return v
+// StateDBPath returns the configured state.db path.
+func (e Env) StateDBPath() string {
+	if e.StateDB != "" {
+		return e.StateDB
 	}
-	return paths.FindTool(name)
+	return paths.StateDBPathFor(e.Home, e.Getenv)
 }
-
-// KeysPath is the default all_keys.json path.
-func (e Env) KeysPath() string { return filepath.Join(e.StateDir, "all_keys.json") }

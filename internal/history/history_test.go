@@ -8,14 +8,14 @@ func TestInitialStrategy(t *testing.T) {
 		tok   bool
 		want  SearchStrategy
 	}{
-		{"吃饭", true, FTSMatch},
-		{" 吃饭 ", true, FTSMatch},
-		{"吃饭", false, ContentLike},
-		{"开会 meeting", true, ContentLike},
+		{"\u5403\u996d", true, FTSMatch},
+		{" \u5403\u996d ", true, FTSMatch},
+		{"\u5403\u996d", false, ContentLike},
+		{"\u5f00\u4f1a meeting", true, ContentLike},
 		{"message", true, ContentLike},
 		{"", true, ContentLike},
-		{"𠀀", true, FTSMatch}, // extension B
-		{"ア", true, ContentLike},
+		{"\U00020000", true, FTSMatch}, // extension B
+		{"\u30a2", true, ContentLike},
 	}
 	for _, c := range cases {
 		if got := InitialStrategy(c.query, c.tok); got != c.want {
@@ -31,7 +31,7 @@ func TestInitialStrategy(t *testing.T) {
 }
 
 func TestIdeographPhrase(t *testing.T) {
-	if got := ideographPhrase("吃饭"); got != `"吃 饭"` {
+	if got := ideographPhrase("\u5403\u996d"); got != "\"\u5403 \u996d\"" {
 		t.Errorf("got %s", got)
 	}
 }

@@ -1,13 +1,13 @@
 exit: 0
-Chat with: 爱丽丝 (tgid_alice)
-Search: '吃饭'
+Chat with: Ally (wxid_alice)
+Search: 'lunch'
 Showing latest 3 messages
 
 [2024-06-01 09:00]
-爱丽丝: 早上好，今天吃饭了吗？
-我: 还没有，一起去吃饭吧
+Ally: Good morning, want to grab lunch today?
+Me: Not yet, let's grab lunch together
 [2024-06-01 09:15]
-我: > 爱丽丝: 早上好，今天吃饭了吗？
- 好的，明天见
+Me: > Ally: Good morning, want to grab lunch today?
+ Sounds good, see you tomorrow
 
 --- End of messages ---

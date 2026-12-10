@@ -6,8 +6,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/keys"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/keys"
 )
 
 func loginCapture(_ context.Context, _ env.Env, _ string, _ int, _ loginBackend) (*keys.Material, error) {

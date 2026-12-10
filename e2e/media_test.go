@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 const videoID = "aaaabbbbccccddddeeeeffff00001111"
@@ -22,7 +24,7 @@ var (
 // only, a video cover, and an undecodable file.
 func mediaCache(t *testing.T, e *Env) string {
 	t.Helper()
-	base := filepath.Join(e.Home, "Documents", accountFilesDir, accountDir)
+	base := filepath.Join(paths.DocumentsAccountFilesDir(e.Home), accountDir)
 	chatDir := func(username string) string {
 		sum := md5.Sum([]byte(username))
 		return filepath.Join(base, "msg", "attach", hex.EncodeToString(sum[:]))
@@ -52,7 +54,7 @@ func TestMedia(t *testing.T) {
 	out := filepath.Join(e.Tmp, "out")
 
 	// The original copy wins over the standard one; the whole tag is accepted.
-	r := e.run(t, fixtureArgs("media", "爱丽丝", "[img:"+imageID+"]", videoID, "--output", out)...).mustSucceed(t)
+	r := e.run(t, fixtureArgs("media", "Ally", "[img:"+imageID+"]", videoID, "--output", out)...).mustSucceed(t)
 	want := imageID + "  original  2KB  " + filepath.Join(out, imageID+".jpg") + "\n" +
 		videoID + "  large video cover  300B  " + filepath.Join(out, videoID+".jpg") + "\n"
 	if r.Stdout != want {
@@ -79,7 +81,7 @@ func TestMediaUnavailable(t *testing.T) {
 
 	// Every id is attempted; the run fails if any could not be saved. Cache
 	// directories are per chat, so another chat's image is not found.
-	r := e.run(t, fixtureArgs("media", "tgid_alice", missing, imageID, junk, groupImage, "--output", out)...)
+	r := e.run(t, fixtureArgs("media", "wxid_alice", missing, imageID, junk, groupImage, "--output", out)...)
 	r.mustFail(t, 1, "3 of 4 media ids could not be saved")
 	r.stdoutHas(t,
 		missing+"  unavailable: not in the local cache (never downloaded, or cleared)\n",
@@ -96,13 +98,13 @@ func TestMediaErrors(t *testing.T) {
 	e := newEnv(t)
 
 	// Ids are validated before any database is opened.
-	r := e.run(t, "media", "tgid_alice", "../../etc/passwd", "--db-dir", "/nonexistent", "--keys", "/nonexistent")
+	r := e.run(t, "media", "wxid_alice", "../../etc/passwd", "--db-dir", "/nonexistent", "--state-db", "/nonexistent")
 	r.mustFail(t, 1, "'../../etc/passwd' is not a media id")
-	e.run(t, fixtureArgs("media", "tgid_alice", strings.ToUpper(imageID))...).mustFail(t, 1, "is not a media id")
-	e.run(t, fixtureArgs("media", "tgid_alice")...).mustFail(t, 2)
+	e.run(t, fixtureArgs("media", "wxid_alice", strings.ToUpper(imageID))...).mustFail(t, 1, "is not a media id")
+	e.run(t, fixtureArgs("media", "wxid_alice")...).mustFail(t, 2)
 
 	// No cache at all under HOME.
-	r = e.run(t, fixtureArgs("media", "tgid_alice", imageID)...)
+	r = e.run(t, fixtureArgs("media", "wxid_alice", imageID)...)
 	r.mustFail(t, 1, "Local media cache not found")
 }
 

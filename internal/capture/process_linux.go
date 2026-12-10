@@ -11,9 +11,6 @@ import (
 	"syscall"
 )
 
-// processIdentity pins the desktop client process so a debugger attach cannot
-// be redirected to a different process substituted between discovery and
-// attach: the start time, executable device and inode must all still match.
 type processIdentity struct {
 	pid             int
 	uid             uint32
@@ -28,8 +25,6 @@ func (p *processIdentity) procExePath() string {
 	return fmt.Sprintf("/proc/%d/exe", p.pid)
 }
 
-// verify re-reads the process identity and fails if anything load-bearing
-// changed since discovery.
 func (p *processIdentity) verify() error {
 	current, err := captureIdentity(p.pid, p.uid)
 	if err != nil {
@@ -43,13 +38,8 @@ func (p *processIdentity) verify() error {
 	return nil
 }
 
-// findInvokingUserMainProcess returns the single top-level client process
-// owned by the invoking (non-root) user, refusing ambiguity.
-func findInvokingUserMainProcess(processName string) (*processIdentity, error) {
-	uid, err := invokingUserUID()
-	if err != nil {
-		return nil, err
-	}
+// findUserMainProcess returns the single top-level client process owned by uid.
+func findUserMainProcess(uid uint32, processName string) (*processIdentity, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, fmt.Errorf("Cannot enumerate Linux processes: %w", err)
@@ -72,7 +62,7 @@ func findInvokingUserMainProcess(processName string) (*processIdentity, error) {
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, fmt.Errorf("Desktop client is not running for the invoking user.")
+		return nil, fmt.Errorf("Desktop client is not running.")
 	}
 
 	pids := map[int]bool{}
@@ -91,28 +81,8 @@ func findInvokingUserMainProcess(processName string) (*processIdentity, error) {
 		return roots[0], nil
 	default:
 		return nil, fmt.Errorf(
-			"Found %d independent desktop client processes for the invoking user; close duplicates and retry.", len(roots))
+			"Found %d independent desktop client processes; close duplicates and retry.", len(roots))
 	}
-}
-
-// invokingUserUID requires tg to run as root via sudo from the desktop user,
-// returning that user's uid from SUDO_UID.
-func invokingUserUID() (uint32, error) {
-	if os.Geteuid() != 0 {
-		return 0, fmt.Errorf("Linux login capture must be started with `sudo tg keys login`.")
-	}
-	raw := os.Getenv("SUDO_UID")
-	if raw == "" {
-		return 0, fmt.Errorf("Cannot identify the invoking desktop user from SUDO_UID.")
-	}
-	uid, err := strconv.ParseUint(raw, 10, 32)
-	if err != nil {
-		return 0, fmt.Errorf("Invalid SUDO_UID: %w", err)
-	}
-	if uid == 0 {
-		return 0, fmt.Errorf("Run login capture through sudo from the desktop user, not a root shell.")
-	}
-	return uint32(uid), nil
 }
 
 func captureIdentity(pid int, expectedUID uint32) (*processIdentity, error) {
@@ -182,10 +152,6 @@ func parseStatusUID(status string) (uint32, bool) {
 	return 0, false
 }
 
-// parseProcStat returns the parent pid (field 4) and start time in clock
-// ticks (field 22). The command name in field 2 is wrapped in parentheses and
-// may itself contain spaces and parentheses, so the fixed fields are read from
-// after the final ')'.
 func parseProcStat(stat string) (int, uint64, error) {
 	close := strings.LastIndexByte(stat, ')')
 	if close < 0 {
@@ -193,8 +159,6 @@ func parseProcStat(stat string) (int, uint64, error) {
 	}
 	rest := stat[close+1:]
 	fields := strings.Fields(rest)
-	// fields[0] is state; parent pid is the next field, start time is 20
-	// fields after state.
 	if len(fields) < 2 {
 		return 0, 0, fmt.Errorf("Missing /proc stat parent pid")
 	}

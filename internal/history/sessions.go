@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/resolve"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/resolve"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
 )
 
 // SessionListKind selects which sessions a list holds.
@@ -59,14 +59,6 @@ type sessionEntry struct {
 // ListSessions lists sessions from session.db and contact.db only; it never
 // opens message shards. A non-blank query filters and ranks by match.
 func ListSessions(st *store.Store, kind SessionListKind, top int, query string) (SessionList, error) {
-	return ListSessionsAs(st, kind, top, query, contacts.PersonalRemark)
-}
-
-// ListSessionsAs is ListSessions showing names in mode. Matching and
-// ranking always use every name field, so a query finds the same sessions
-// in every mode; only the shown names change. Added for MCP remote mode,
-// which hides contact remarks.
-func ListSessionsAs(st *store.Store, kind SessionListKind, top int, query string, mode contacts.NameMode) (SessionList, error) {
 	conn, err := st.Open(resolve.SessionDB)
 	if err != nil {
 		return SessionList{}, fmt.Errorf("Session database is unavailable: %w", err)
@@ -151,9 +143,6 @@ func ListSessionsAs(st *store.Store, kind SessionListKind, top int, query string
 	}
 	list.Matched = len(entries)
 	for _, e := range entries[:min(top, len(entries))] {
-		if mode != contacts.PersonalRemark {
-			e.DisplayName = book.Display(e.Username, mode)
-		}
 		list.Sessions = append(list.Sessions, e.SessionSummary)
 	}
 	return list, nil
@@ -163,10 +152,7 @@ func ListSessionsAs(st *store.Store, kind SessionListKind, top int, query string
 type SessionProbe struct {
 	Username    string
 	DisplayName string
-	// PublicName is the chat's name without the owner's contact remark,
-	// for callers that must not reveal remarks (remote MCP clients).
-	PublicName string
-	TableName  string
+	TableName   string
 	// MatchingDBs counts shards holding the table; MessageCount its dated rows.
 	MatchingDBs  int
 	MessageCount int64
@@ -201,7 +187,6 @@ func ProbeSession(st *store.Store, query string, o resolve.Options) (SessionProb
 	p := SessionProbe{
 		Username:    ref.Username,
 		DisplayName: book.Display(ref.Username, contacts.PersonalRemark),
-		PublicName:  book.Display(ref.Username, contacts.Anonymous),
 		TableName:   table,
 	}
 	for _, c := range per {

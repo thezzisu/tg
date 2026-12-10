@@ -1,5 +1,6 @@
 exit: 0
 session	body
+Project Team	I am the group owner
 Bob	bob message 54
 Bob	bob message 52
 Bob	bob message 50
@@ -27,6 +28,9 @@ Bob	bob message 08
 Bob	bob message 06
 Bob	bob message 04
 Bob	bob message 02
-爱丽丝	收到 see you
-爱丽丝	zlib compressed reply
-爱丽丝	[文件] report.pdf (2KB)
+Ally	Got it see you
+Ally	zlib compressed reply
+Ally	> Ally: Good morning, want to grab lunch today?\n Sounds good, see you tomorrow
+Ally	[file] report.pdf (2KB)
+Ally	Not yet, let's grab lunch together
+Alicia	[transfer] $12.50 accepted

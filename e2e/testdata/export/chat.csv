@@ -1,27 +1,27 @@
-﻿时间,发送者,类型,内容
-2024-06-01 09:00:00,爱丽丝,文本,早上好，今天吃饭了吗？
-2024-06-01 09:00:30,<OWNER_ROW>,文本,还没有，一起去吃饭吧
-2024-06-01 09:01:10,爱丽丝,图片,[img:0123456789abcdef0123456789abcdef]
-2024-06-01 09:05:00,爱丽丝,语音,[语音] 这是语音转文字
-2024-06-01 09:06:00,<OWNER_ROW>,链接/文件/小程序,[文件] report.pdf (2KB)
-2024-06-01 09:10:00,爱丽丝,链接/文件/小程序,"[链接] Rust 2024 edition - release notes 
+﻿Time,Sender,Type,Content
+2024-06-01 09:00:00,Ally,Text,"Good morning, want to grab lunch today?"
+2024-06-01 09:00:30,<OWNER_ROW>,Text,"Not yet, let's grab lunch together"
+2024-06-01 09:01:10,Ally,Image,[img:0123456789abcdef0123456789abcdef]
+2024-06-01 09:05:00,Ally,Voice,[voice] This is voice to text
+2024-06-01 09:06:00,<OWNER_ROW>,Link/File/App,[file] report.pdf (2KB)
+2024-06-01 09:10:00,Ally,Link/File/App,"[link] Rust 2024 edition - release notes 
   https://example.com/rust-2024"
-2024-06-01 09:12:00,爱丽丝,位置,[位置] 外滩
-2024-06-01 09:15:00,<OWNER_ROW>,链接/文件/小程序,"> 爱丽丝: 早上好，今天吃饭了吗？
- 好的，明天见"
-2024-06-01 09:20:00,系统,系统提示,你已添加了Alice Zhang，现在可以开始聊天了。
-2024-06-01 09:21:00,爱丽丝,表情,[sticker:aabbccddeeff00112233445566778899]
-2024-06-01 09:30:00,爱丽丝,文本,这条消息是压缩存储的 compressed zstd
-2024-06-01 09:31:00,<OWNER_ROW>,文本,zlib compressed reply
-2024-06-01 09:40:00,爱丽丝,链接/文件/小程序,"[聊天记录] 群聊的聊天记录 (2条)
+2024-06-01 09:12:00,Ally,Location,[location] The Bund
+2024-06-01 09:15:00,<OWNER_ROW>,Link/File/App,"> Ally: Good morning, want to grab lunch today?
+ Sounds good, see you tomorrow"
+2024-06-01 09:20:00,System,System,You added Alice Zhang; start chatting.
+2024-06-01 09:21:00,Ally,Sticker,[sticker:aabbccddeeff00112233445566778899]
+2024-06-01 09:30:00,Ally,Text,This message is stored compressed zstd
+2024-06-01 09:31:00,<OWNER_ROW>,Text,zlib compressed reply
+2024-06-01 09:40:00,Ally,Link/File/App,"[chat history] Group Chat History (2 items)
         [2024-05-30 10:00]
         Bob: hi there
         [2024-05-30 10:01]
         Carol: hello back"
-2024-06-01 09:45:00,爱丽丝,视频,[视频 320x240 aaaabbbbccccddddeeeeffff00001111]
-2024-06-01 09:50:00,系统,撤回消息,"[撤回] ""Alice Zhang"" 撤回了一条消息"
-2024-06-01 09:55:00,爱丽丝,文本,"line one
+2024-06-01 09:45:00,Ally,Video,[video 320x240 aaaabbbbccccddddeeeeffff00001111]
+2024-06-01 09:50:00,System,Recalled,"[recalled] ""Alice Zhang"" recalled a message"
+2024-06-01 09:55:00,Ally,Text,"line one
 line two	with tab"
-2024-06-02 10:00:00,爱丽丝,文本,第二天的消息 from shard one
-2024-06-02 10:00:20,<OWNER_ROW>,文本,收到 see you
-2024-06-02 11:30:00,爱丽丝,文本,最后一条 latest message
+2024-06-02 10:00:00,Ally,Text,Day two message from shard one
+2024-06-02 10:00:20,<OWNER_ROW>,Text,Got it see you
+2024-06-02 11:30:00,Ally,Text,Final latest message

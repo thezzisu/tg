@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/render"
-	"github.com/xiaotianxt/tg/internal/skills"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/render"
+	"github.com/thezzisu/tg/internal/skills"
 )
 
 func runSkillsList(e env.Env, jsonMode bool) error {
@@ -17,24 +17,23 @@ func runSkillsList(e env.Env, jsonMode bool) error {
 	if err != nil {
 		return err
 	}
-	visible := cat.Visible()
 	if jsonMode {
-		items := make([]map[string]string, len(visible))
-		for i, s := range visible {
+		items := make([]map[string]string, len(cat.Skills))
+		for i, s := range cat.Skills {
 			items[i] = map[string]string{"name": s.Name, "description": s.Description}
 		}
 		return render.WriteJSON(os.Stdout, items)
 	}
-	if len(visible) == 0 {
+	if len(cat.Skills) == 0 {
 		_, err := fmt.Fprintln(os.Stdout, "No skills found")
 		return err
 	}
 	maxName := 0
-	for _, s := range visible {
+	for _, s := range cat.Skills {
 		maxName = max(maxName, len(s.Name))
 	}
 	bw := bufio.NewWriter(os.Stdout)
-	for _, s := range visible {
+	for _, s := range cat.Skills {
 		fmt.Fprintf(bw, "  %-*s  %s\n", maxName, s.Name, skills.TruncateDescription(s.Description, 70))
 	}
 	return bw.Flush()
@@ -47,7 +46,7 @@ func runSkillsGet(e env.Env, names []string, getAll, full bool, refs []string, j
 	}
 	var targets []skills.Info
 	if getAll {
-		targets = cat.Visible()
+		targets = cat.Skills
 	} else {
 		for _, name := range names {
 			s, ok := cat.Find(name)
@@ -137,24 +136,8 @@ func runSkillsPath(e env.Env, args []string, jsonMode bool) error {
 		return err
 	}
 	if jsonMode {
-		return render.WriteJSON(os.Stdout, map[string]any{"paths": cat.Roots})
+		return render.WriteJSON(os.Stdout, map[string]any{"paths": []string{cat.Root}})
 	}
-	for _, p := range cat.Roots {
-		if _, err := fmt.Fprintln(os.Stdout, p); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func runSkillsInstall(e env.Env, dir string, stub, jsonMode bool) error {
-	path, err := skills.Install(e, dir, stub)
-	if err != nil {
-		return err
-	}
-	if jsonMode {
-		return render.WriteJSON(os.Stdout, map[string]any{"path": path, "stub": stub})
-	}
-	_, err = fmt.Fprintf(os.Stdout, "Skill installed to: %s\n", path)
+	_, err = fmt.Fprintln(os.Stdout, cat.Root)
 	return err
 }

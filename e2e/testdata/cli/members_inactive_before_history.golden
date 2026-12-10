@@ -1,5 +1,5 @@
 exit: 0
-Group: 项目群 (team@chatroom)
+Group: Project Team (team@chatroom)
 Current members: 6
 Local sender history: 2024-05-01 10:00 to 2024-06-04 12:05
 Filter: no recorded messages since 2024-01-01 00:00
@@ -8,6 +8,6 @@ Warning: local sender history does not reach the cutoff; this cannot prove a ful
 
 Rank Last Spoke           Messages   Role    Display Name           Username
 ----------------------------------------------------------------------------------------------------------------------------------
-1    never recorded       0                  Eve                    tgid_eve
+1    never recorded       0                  Eve                    wxid_eve
 
 Candidates: 1 of 6 current members (local records only)

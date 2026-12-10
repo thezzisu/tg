@@ -6,9 +6,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/export"
-	"github.com/xiaotianxt/tg/internal/render"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/export"
+	"github.com/thezzisu/tg/internal/render"
 )
 
 func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode bool) error {

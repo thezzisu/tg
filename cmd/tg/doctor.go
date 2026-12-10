@@ -3,13 +3,13 @@ package main
 import (
 	"os"
 
-	"github.com/xiaotianxt/tg/internal/doctor"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/render"
+	"github.com/thezzisu/tg/internal/doctor"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/render"
 )
 
 func runDoctor(e env.Env, src *sourceFlags, args []string, jsonMode bool) error {
-	o := doctor.Options{DBDir: src.dbDir, KeysPath: src.keys, Jobs: int(src.jobs)}
+	o := doctor.Options{DBDir: src.dbDir, StateDBPath: src.stateDB, Jobs: int(src.jobs)}
 	if len(args) == 1 {
 		o.Session = args[0]
 	}

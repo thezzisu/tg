@@ -1,32 +1,27 @@
-.PHONY: all build check e2e linux-check remote-check install install-local
+SHELL := /bin/sh
+GO ?= go
+VERSION ?= dev
+BIN ?= $(CURDIR)/bin/tg
+LDFLAGS := -s -w -X main.version=$(VERSION)
 
-TG ?= $(CURDIR)/target/tg
+.PHONY: all build check test e2e clean
 
-all: check
+all: check test
 
 build:
-	CGO_ENABLED=0 go build -trimpath -o "$(TG)" ./cmd/tg
+	mkdir -p "$(dir $(BIN))"
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o "$(BIN)" ./cmd/tg
 
-# Unit tests plus the black-box contracts in e2e/ against the built binary.
-check: build
-	test -z "$$(gofmt -l cmd internal e2e)"
-	go vet ./...
-	TG_BIN="$(TG)" go test -count=1 ./...
+check:
+	@unformatted=$$(gofmt -l skill.go cmd internal e2e); test -z "$$unformatted" || { echo "$$unformatted"; exit 1; }
+	$(GO) mod tidy -diff
+	CGO_ENABLED=0 $(GO) vet ./...
+
+test: build
+	CGO_ENABLED=0 TG_BIN="$(BIN)" $(GO) test -count=1 ./...
 
 e2e: build
-	TG_BIN="$(TG)" go test -count=1 ./e2e/...
+	CGO_ENABLED=0 TG_BIN="$(BIN)" $(GO) test -count=1 ./e2e/...
 
-# Linux cross-architecture build and test in the release container image (needs docker).
-linux-check:
-	scripts/linux-check.sh
-
-# Run check on the build host (default: ssh mini) instead of this machine.
-remote-check:
-	scripts/remote.sh make check
-
-install: build
-	sudo cp "$(TG)" /usr/local/bin/tg
-
-install-local: build
-	mkdir -p ~/.local/bin
-	cp "$(TG)" ~/.local/bin/tg
+clean:
+	rm -rf bin dist target

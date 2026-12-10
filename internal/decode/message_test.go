@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 func names(m map[string]string) func(string) string {
@@ -49,14 +49,14 @@ func TestTypeLabels(t *testing.T) {
 		t    Type
 		want string
 	}{
-		{TypeText, "文本"},
-		{TypeImage, "图片"},
-		{TypeMail, "邮件"},
-		{TypeContactCard, "名片"},
-		{TypeExternalCard, "外部联系人"},
-		{TypeNotification, "通知"},
-		{Type(123), "未知(123)"},
-		{TypeOf(-1), "未知(-1)"},
+		{TypeText, "Text"},
+		{TypeImage, "Image"},
+		{TypeMail, "Mail"},
+		{TypeContactCard, "Contact Card"},
+		{TypeExternalCard, "External Contact"},
+		{TypeNotification, "Notification"},
+		{Type(123), "Unknown(123)"},
+		{TypeOf(-1), "Unknown(-1)"},
 	} {
 		if got := tc.t.Label(); got != tc.want {
 			t.Errorf("%d.Label() = %q; want %q", tc.t, got, tc.want)
@@ -71,6 +71,7 @@ func TestTypeLabels(t *testing.T) {
 }
 
 func TestDecodeContent(t *testing.T) {
+	upgradeTitle := "\u4e0d\u652f\u6301\u5c55\u793a\u8be5\u5185\u5bb9\uff0c\u8bf7\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c\u3002"
 	for _, tc := range []struct {
 		name      string
 		localType int64
@@ -79,85 +80,85 @@ func TestDecodeContent(t *testing.T) {
 		want      string
 	}{
 		{"text", 1, "Hello", nil, "Hello"},
-		{"system", 10000, "提示", nil, "提示"},
-		{"revoke system", 10000, `<?xml version="1.0"?><sysmsg type="revokemsg"><revokemsg><content>&quot;张三&quot; 撤回了一条消息</content><revoketime>0</revoketime></revokemsg></sysmsg>`, nil, `[撤回] "张三" 撤回了一条消息`},
-		{"system strips sender prefix", 10000, "tgid_abc:\n<sysmsg type=\"revokemsg\"><revokemsg><content>撤回了一条消息</content></revokemsg></sysmsg>", nil, "[撤回] 撤回了一条消息"},
-		{"red envelope", 436207665, "", nil, "[红包]"},
-		{"notification", 11000, "", nil, "[通知]"},
+		{"system", 10000, "Notice", nil, "Notice"},
+		{"revoke system", 10000, `<?xml version="1.0"?><sysmsg type="revokemsg"><revokemsg><content>&quot;Alice&quot; recalled a message</content><revoketime>0</revoketime></sysmsg>`, nil, `[recalled] "Alice" recalled a message`},
+		{"system strips sender prefix", 10000, "wxid_abc:\n<sysmsg type=\"revokemsg\"><revokemsg><content>recalled a message</content></revokemsg></sysmsg>", nil, "[recalled] recalled a message"},
+		{"red envelope", 436207665, "", nil, "[red packet]"},
+		{"notification", 11000, "", nil, "[notification]"},
 		{"image packed v2", 3, "", packedImage(imageMetaTestJPG), "[img:test.jpg]"},
 		{"image xml", 3, `<msg><img aeskey="abc123" cdnthumbwidth="180" cdnthumbheight="153" rawlength="38186" /></msg>`, nil, "[img:abc123]"},
 		{"image packed without name falls back to xml", 3, `<msg><img aeskey="xml-key" /></msg>`, packedImage([]byte{8, 0xb8, 0x08, 16, 0x80, 0x0f}), "[img:xml-key]"},
 		{"image packed v1", 3, "", []byte{8, 1, 16, 0, 26, 7, 'p', 'i', 'c', '.', 'p', 'n', 'g'}, "[img:pic.png]"},
 		{"image without identifier", 3, `<msg><img cdnthumbwidth="180" cdnthumbheight="153" rawlength="38186" /></msg>`, nil, "[img]"},
-		{"voice without id", 34, `<msg><voicemsg endflag="1" voicelength="6600" length="1"/></msg>`, nil, "[语音 7秒]"},
-		{"voice spaced attribute", 34, `<msg><voicemsg endflag = "1"  voicelength = "300" /></msg>`, nil, "[语音 1秒]"},
-		{"voice legacy body", 34, "tgid_a7:5683:1\n", nil, "[语音 6秒]"},
-		{"voice without length", 34, `<msg><voicemsg endflag="1"/></msg>`, nil, "[语音]"},
+		{"voice without id", 34, `<msg><voicemsg endflag="1" voicelength="6600" length="1"/></msg>`, nil, "[voice 7s]"},
+		{"voice spaced attribute", 34, `<msg><voicemsg endflag = "1"  voicelength = "300" /></msg>`, nil, "[voice 1s]"},
+		{"voice legacy body", 34, "wxid_a7:5683:1\n", nil, "[voice 6s]"},
+		{"voice without length", 34, `<msg><voicemsg endflag="1"/></msg>`, nil, "[voice]"},
 		{"link", 49, `<msg><appmsg><title>Long Link</title><des>Details</des><type>5</type><url>https://www.example.com/` + strings.Repeat("a", 180) + `</url></appmsg></msg>`, nil,
-			"[链接] Long Link - Details\n  https://www.example.com/" + strings.Repeat("a", 180)},
-		{"short link keeps url in display", 49, `<msg><appmsg><title>T</title><type>5</type><url>https://x.test/a?b=1&amp;c=2</url></appmsg></msg>`, nil, "[链接] T \n  https://x.test/a?b=1&c=2"},
+			"[link] Long Link - Details\n  https://www.example.com/" + strings.Repeat("a", 180)},
+		{"short link keeps url in display", 49, `<msg><appmsg><title>T</title><type>5</type><url>https://x.test/a?b=1&amp;c=2</url></appmsg></msg>`, nil, "[link] T \n  https://x.test/a?b=1&c=2"},
 		{"app subtype 4 video card", 49, `<?xml version="1.0"?>
 <msg>
         <appmsg appid="test" sdkver="0">
-                <title>她有时候只是激素影响，并不是故意的</title>
-                <des>@有趣小剧场's note
+                <title>Sample Video Clip</title>
+                <des>@studio's note
 38.2k Shares</des>
                 <type>4</type>
                 <url>https://www.example.com/video/1</url>
         </appmsg>
-</msg>`, nil, "[视频] 她有时候只是激素影响，并不是故意的 - @有趣小剧场's note\n38.2k Shares\n  https://www.example.com/video/1"},
+</msg>`, nil, "[video] Sample Video Clip - @studio's note\n38.2k Shares\n  https://www.example.com/video/1"},
 		{"subtype 51 short video", 49, `<?xml version="1.0"?>
 <msg>
         <appmsg appid="" sdkver="0">
-                <title>当前版本不支持展示该内容，请升级至最新版本。</title>
+                <title>` + upgradeTitle + `</title>
                 <type>51</type>
                 <url>https://www.example.com/security/readtemplate?t=upgrade</url>
                 <finderFeed>
                         <feedType>4</feedType>
-                        <title><![CDATA[货币周期]]></title>
-                        <nickname><![CDATA[混哥趋势观]]></nickname>
-                        <desc><![CDATA[接下来的几年，央妈要靠什么印钱？ #通胀 #AI]]></desc>
+                        <title><![CDATA[Macro Cycle]]></title>
+                        <nickname><![CDATA[Analyst]]></nickname>
+                        <desc><![CDATA[Macro outlook #AI]]></desc>
                         <mediaList><media><mediaType>4</mediaType></media></mediaList>
                 </finderFeed>
         </appmsg>
-</msg>`, nil, "[视频] 货币周期 - 接下来的几年，央妈要靠什么印钱？ #通胀 #AI - @混哥趋势观"},
-		{"legacy subtype 51 reference", 49, `<msg><appmsg><title>Chat History</title><type>51</type></appmsg></msg>`, nil, "[引用: Chat History]"},
-		{"prefixed app video xml in text", 1, `[视频] <?xml version="1.0"?><msg><appmsg><title>思朗诵，开始吟唱</title><type>4</type></appmsg></msg>`, nil, "[视频] 思朗诵，开始吟唱"},
-		{"file with size", 49, `<msg><appmsg><title>report.pdf</title><type>6</type><appattach><totallen>1536</totallen><fileext>pdf</fileext></appattach></appmsg></msg>`, nil, "[文件] report.pdf (2KB)"},
-		{"app subtype 62 file", 49, `<msg><appmsg><title>report.pdf</title><type>62</type><appattach><totallen>4096</totallen><fileext>pdf</fileext></appattach></appmsg></msg>`, nil, "[文件] report.pdf (4KB)"},
-		{"pat is not a file", 49, `<msg><appmsg><title>我拍了拍 "Bob" 放了个炮[爆竹]</title><type>62</type><appattach><totallen>0</totallen><fileext></fileext></appattach><patinfo><fromusername>tgid_me</fromusername><pattedusername>tgid_bob</pattedusername><template>我拍了拍 "${tgid_bob}" 放了个炮[爆竹]</template></patinfo></appmsg></msg>`, nil, `[拍一拍] 我拍了拍 "Bob" 放了个炮[爆竹]`},
-		{"file uses packed name", 49, `<msg><appmsg><type>6</type><appattach><totallen>0</totallen></appattach></appmsg></msg>`, packedFile("fallback.docx"), "[文件] fallback.docx"},
-		{"plain file path", 62, "/a/b/report.pdf", nil, "[文件] report.pdf"},
-		{"long multibyte file name", 62, strings.Repeat("文", 30), nil, "[文件] " + strings.Repeat("文", 25) + "..."},
-		{"mail", 35, `<msg><pushmail><subject>Weekly Update</subject><sender>Alice</sender><digest>short</digest></pushmail></msg>`, nil, "[邮件] Weekly Update - Alice"},
-		{"contact card", 42, `<msg username="tgid_card" nickname="Alice Card" alias="alice" />`, nil, "[名片] Alice Card"},
-		{"external card", 66, `<msg username="tgid_external" nickname="External Alice" />`, nil, "[外部联系人] External Alice"},
-		{"location", 48, `<msg><location x="1" y="2" label="Street" poiname="Cafe" /></msg>`, nil, "[位置] Cafe"},
-		{"call", 50, "<msg><duration>125</duration></msg>", nil, "[通话] 2分5秒"},
-		{"voip bubble duration", 50, `<voipmsg type="VoIPBubbleMsg"><VoIPBubbleMsg><msg><![CDATA[Duration: 23:39]]></msg><duration>0</duration></VoIPBubbleMsg></voipmsg>`, nil, "[通话] 23分39秒"},
-		{"voip bubble hours", 50, `<voipmsg><VoIPBubbleMsg><msg><![CDATA[通话时长 1:02:03]]></msg><duration>0</duration></VoIPBubbleMsg></voipmsg>`, nil, "[通话] 1小时2分3秒"},
-		{"voip bubble status", 50, `<voipmsg><VoIPBubbleMsg><msg><![CDATA[已取消]]></msg><duration>0</duration></VoIPBubbleMsg></voipmsg>`, nil, "[通话] 已取消"},
-		{"call zero duration no msg", 50, "<msg><duration>0</duration></msg>", nil, "[通话]"},
-		{"unknown app subtype", 49, `<msg><appmsg><title>Special Card</title><des>Details</des><type>87</type></appmsg></msg>`, nil, "[卡片:87] Special Card - Details"},
-		{"group notice", 49, `<msg><appmsg><type>87</type><group_notice_item><announcement><textannouncement><![CDATA[课程资料、课程视频和练习均会开源]]></textannouncement></announcement></group_notice_item></appmsg></msg>`, nil, "[群公告] 课程资料、课程视频和练习均会开源"},
-		{"unknown internal xml", 1, `<msg><quote username="tgid_a" displayname="Alice" /></msg>`, nil, "[消息]"},
-		{"late internal xml tail", 1, "prefix <msg><emoji /></msg>", nil, "prefix\n[表情]"},
+</msg>`, nil, "[video] Macro Cycle - Macro outlook #AI - @Analyst"},
+		{"legacy subtype 51 reference", 49, `<msg><appmsg><title>Chat History</title><type>51</type></appmsg></msg>`, nil, "[quote: Chat History]"},
+		{"prefixed app video xml in text", 1, `[video] <?xml version="1.0"?><msg><appmsg><title>Recital Clip</title><type>4</type></appmsg></msg>`, nil, "[video] Recital Clip"},
+		{"file with size", 49, `<msg><appmsg><title>report.pdf</title><type>6</type><appattach><totallen>1536</totallen><fileext>pdf</fileext></appattach></appmsg></msg>`, nil, "[file] report.pdf (2KB)"},
+		{"app subtype 62 file", 49, `<msg><appmsg><title>report.pdf</title><type>62</type><appattach><totallen>4096</totallen><fileext>pdf</fileext></appattach></appmsg></msg>`, nil, "[file] report.pdf (4KB)"},
+		{"pat is not a file", 49, `<msg><appmsg><title>I nudged "Bob"</title><type>62</type><appattach><totallen>0</totallen><fileext></fileext></appattach><patinfo><fromusername>wxid_me</fromusername><pattedusername>wxid_bob</pattedusername><template>I nudged "${wxid_bob}"</template></patinfo></appmsg></msg>`, nil, `[pat] I nudged "Bob"`},
+		{"file uses packed name", 49, `<msg><appmsg><type>6</type><appattach><totallen>0</totallen></appattach></appmsg></msg>`, packedFile("fallback.docx"), "[file] fallback.docx"},
+		{"plain file path", 62, "/a/b/report.pdf", nil, "[file] report.pdf"},
+		{"long multibyte file name", 62, strings.Repeat("\u6587", 30), nil, "[file] " + strings.Repeat("\u6587", 25) + "..."},
+		{"mail", 35, `<msg><pushmail><subject>Weekly Update</subject><sender>Alice</sender><digest>short</digest></pushmail></msg>`, nil, "[mail] Weekly Update - Alice"},
+		{"contact card", 42, `<msg username="wxid_card" nickname="Alice Card" alias="alice" />`, nil, "[contact card] Alice Card"},
+		{"external card", 66, `<msg username="wxid_external" nickname="External Alice" />`, nil, "[external contact] External Alice"},
+		{"location", 48, `<msg><location x="1" y="2" label="Street" poiname="Cafe" /></msg>`, nil, "[location] Cafe"},
+		{"call", 50, "<msg><duration>125</duration></msg>", nil, "[call] 2m5s"},
+		{"voip bubble duration", 50, `<voipmsg type="VoIPBubbleMsg"><VoIPBubbleMsg><msg><![CDATA[Duration: 23:39]]></msg><duration>0</duration></VoIPBubbleMsg></voipmsg>`, nil, "[call] 23m39s"},
+		{"voip bubble hours", 50, `<voipmsg><VoIPBubbleMsg><msg><![CDATA[Call duration 1:02:03]]></msg><duration>0</duration></VoIPBubbleMsg></voipmsg>`, nil, "[call] 1h2m3s"},
+		{"voip bubble status", 50, `<voipmsg><VoIPBubbleMsg><msg><![CDATA[Canceled]]></msg><duration>0</duration></VoIPBubbleMsg></voipmsg>`, nil, "[call] Canceled"},
+		{"call zero duration no msg", 50, "<msg><duration>0</duration></msg>", nil, "[call]"},
+		{"unknown app subtype", 49, `<msg><appmsg><title>Special Card</title><des>Details</des><type>87</type></appmsg></msg>`, nil, "[card:87] Special Card - Details"},
+		{"group notice", 49, `<msg><appmsg><type>87</type><group_notice_item><announcement><textannouncement><![CDATA[Course slides and exercises are open source]]></textannouncement></announcement></group_notice_item></appmsg></msg>`, nil, "[group notice] Course slides and exercises are open source"},
+		{"unknown internal xml", 1, `<msg><quote username="wxid_a" displayname="Alice" /></msg>`, nil, "[message]"},
+		{"late internal xml tail", 1, "prefix <msg><emoji /></msg>", nil, "prefix\n[sticker]"},
 		{"sticker", 47, `<msg><emoji md5="abc123" /></msg>`, nil, "[sticker:abc123]"},
 		{"sticker in text tail", 1, `prefix <msg><emoji md5="abc123" /></msg>`, nil, "prefix\n[sticker:abc123]"},
-		{"app fallback drops xml summary", 49, `<msg><appmsg><title>&lt;msg&gt;&lt;quote /&gt;&lt;/msg&gt;</title><type>87</type></appmsg></msg>`, nil, "[卡片:87] 未知卡片"},
-		{"chat history summary", 49, `<msg><appmsg><title>Chat History</title><des>A: first</des><type>19</type></appmsg></msg>`, nil, "[聊天记录] Chat History - A: first"},
+		{"app fallback drops xml summary", 49, `<msg><appmsg><title>&lt;msg&gt;&lt;quote /&gt;&lt;/msg&gt;</title><type>87</type></appmsg></msg>`, nil, "[card:87] unknown card"},
+		{"chat history summary", 49, `<msg><appmsg><title>Chat History</title><des>A: first</des><type>19</type></appmsg></msg>`, nil, "[chat history] Chat History - A: first"},
 		{"chat history items", 49, `<msg><appmsg><title>Chat History for A and B</title><des>A: first
 B: second</des><type>19</type><recorditem><![CDATA[<recordinfo><datalist count="4"><dataitem datatype="1" dataid="a"><sourcename>A</sourcename><sourcetime>2026-04-29 07:39</sourcetime><datadesc>first</datadesc></dataitem><dataitem datatype="1" dataid="b"><sourcename>B</sourcename><sourcetime>2026-04-29 21:15</sourcetime><datadesc>second line
 continues</datadesc></dataitem><dataitem datatype="1" dataid="c"><sourcename>B</sourcename><sourcetime>2026-04-29 21:15</sourcetime><datadesc>follow-up</datadesc></dataitem><dataitem datatype="2" dataid="img123"><sourcename>A</sourcename><sourcetime>2026-04-29 21:16</sourcetime></dataitem></datalist></recordinfo>]]></recorditem></appmsg></msg>`, nil,
-			"[聊天记录] Chat History for A and B (4条)\n        [2026-04-29 07:39]\n        A: first\n        [2026-04-29 21:15]\n        B: second line\n          continues\n         follow-up\n        [2026-04-29 21:16]\n        A: [img:img123]"},
+			"[chat history] Chat History for A and B (4 items)\n        [2026-04-29 07:39]\n        A: first\n        [2026-04-29 21:15]\n        B: second line\n          continues\n         follow-up\n        [2026-04-29 21:16]\n        A: [img:img123]"},
 		{"nested chat history", 49, `<msg><appmsg><title>Outer History</title><type>19</type><recorditem><![CDATA[<recordinfo><datalist count="2"><dataitem datatype="1" dataid="a"><sourcename>A</sourcename><sourcetime>2026-05-01 10:00</sourcetime><datadesc>hello</datadesc></dataitem><dataitem datatype="19" dataid="nested"><sourcename>B</sourcename><sourcetime>2026-05-01 10:05</sourcetime><recorditem><recordinfo><title>Inner Record</title><datalist count="2"><dataitem datatype="1" dataid="x"><sourcename>C</sourcename><sourcetime>2026-05-01 09:00</sourcetime><datadesc>inner msg 1</datadesc></dataitem><dataitem datatype="1" dataid="y"><sourcename>D</sourcename><sourcetime>2026-05-01 09:01</sourcetime><datadesc>inner msg 2</datadesc></dataitem></datalist></recordinfo></recorditem></dataitem></datalist></recordinfo>]]></recorditem></appmsg></msg>`, nil,
-			"[聊天记录] Outer History (2条)\n        [2026-05-01 10:00]\n        A: hello\n        [2026-05-01 10:05]\n        B: [聊天记录] Inner Record (2条)\n                  [2026-05-01 09:00]\n                  C: inner msg 1\n                  [2026-05-01 09:01]\n                  D: inner msg 2"},
-		{"quote", 49, `<msg><appmsg><title>回复内容</title><type>57</type><refermsg><type>1</type><displayname>Bob</displayname><content>引用内容</content></refermsg></appmsg></msg>`, nil, "> Bob: 引用内容\n 回复内容"},
-		{"quote uses embedded name for unknown sender", 49, `<msg><appmsg><title>回复内容</title><type>57</type><refermsg><type>1</type><displayname>Group Bob</displayname><chatusr>tgid_bob</chatusr><content>引用内容</content></refermsg></appmsg></msg>`, nil, "> Group Bob: 引用内容\n 回复内容"},
-		{"quoted link with display prefix", 49, `<msg><appmsg><title>回复链接</title><type>57</type><refermsg><type>49</type><displayname>Bob</displayname><content>[链接] &lt;?xml version="1.0"?&gt;&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;Example&lt;/title&gt;&lt;type&gt;5&lt;/type&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>`, nil, "> Bob: [链接] Example\n 回复链接"},
+			"[chat history] Outer History (2 items)\n        [2026-05-01 10:00]\n        A: hello\n        [2026-05-01 10:05]\n        B: [chat history] Inner Record (2 items)\n                  [2026-05-01 09:00]\n                  C: inner msg 1\n                  [2026-05-01 09:01]\n                  D: inner msg 2"},
+		{"quote", 49, `<msg><appmsg><title>Reply body</title><type>57</type><refermsg><type>1</type><displayname>Bob</displayname><content>Quoted body</content></refermsg></appmsg></msg>`, nil, "> Bob: Quoted body\n Reply body"},
+		{"quote uses embedded name for unknown sender", 49, `<msg><appmsg><title>Reply body</title><type>57</type><refermsg><type>1</type><displayname>Group Bob</displayname><chatusr>wxid_bob</chatusr><content>Quoted body</content></refermsg></appmsg></msg>`, nil, "> Group Bob: Quoted body\n Reply body"},
+		{"quoted link with display prefix", 49, `<msg><appmsg><title>Reply link</title><type>57</type><refermsg><type>49</type><displayname>Bob</displayname><content>[link] &lt;?xml version="1.0"?&gt;&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;Example&lt;/title&gt;&lt;type&gt;5&lt;/type&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>`, nil, "> Bob: [link] Example\n Reply link"},
 		// The client writes `<content>` before `<type>`, and the quoted app
 		// message carries its own escaped `<type>`.
-		{"quoted reply with content before type", 49, `<msg><appmsg><title>回复内容</title><type>57</type><refermsg><content>&lt;msg&gt;&lt;appmsg appid="" sdkver="0"&gt;&lt;title&gt;被引用的回复&lt;/title&gt;&lt;type&gt;57&lt;/type&gt;&lt;content&gt;&lt;/content&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content><displayname>Bob</displayname><svrid>1</svrid><type>49</type><chatusr>tgid_bob</chatusr></refermsg></appmsg></msg>`, nil, "> Bob: 被引用的回复\n 回复内容"},
+		{"quoted reply with content before type", 49, `<msg><appmsg><title>Reply body</title><type>57</type><refermsg><content>&lt;msg&gt;&lt;appmsg appid="" sdkver="0"&gt;&lt;title&gt;Nested reply&lt;/title&gt;&lt;type&gt;57&lt;/type&gt;&lt;content&gt;&lt;/content&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content><displayname>Bob</displayname><svrid>1</svrid><type>49</type><chatusr>wxid_bob</chatusr></refermsg></appmsg></msg>`, nil, "> Bob: Nested reply\n Reply body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := decode(tc.localType, tc.body, "Alice", tc.packed).Content; got != tc.want {
@@ -168,7 +169,7 @@ continues</datadesc></dataitem><dataitem datatype="1" dataid="c"><sourcename>B</
 }
 
 func TestDecodeDisplayName(t *testing.T) {
-	bob := names(map[string]string{"tgid_abc": "Bob"})
+	bob := names(map[string]string{"wxid_abc": "Bob"})
 	for _, tc := range []struct {
 		name        string
 		localType   int64
@@ -177,9 +178,9 @@ func TestDecodeDisplayName(t *testing.T) {
 		wantContent string
 	}{
 		{"text keeps session name", 1, "Hello", "Alice", "Hello"},
-		{"system", 10000, "提示", "系统", "提示"},
-		{"group text sender", 1, "tgid_abc:\nHello", "Bob", "Hello"},
-		{"group media sender", 3, "tgid_abc:\n", "Bob", "[img]"},
+		{"system", 10000, "Notice", "System", "Notice"},
+		{"group text sender", 1, "wxid_abc:\nHello", "Bob", "Hello"},
+		{"group media sender", 3, "wxid_abc:\n", "Bob", "[img]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := decodeWith(tc.localType, tc.body, "Alice", nil, tgtime.Minutes(1), bob)
@@ -202,24 +203,24 @@ func TestDecodeXMLDeclaredAppLinkFromTextPath(t *testing.T) {
 	xml := `<?xml version="1.0"?>
 <msg>
         <appmsg appid="test" sdkver="0">
-                <title>我说这家纽约zui好吃台湾菜应该没人反对吧</title>
-                <des>@曼迪酱's note
+                <title>Best Food Spot Review</title>
+                <des>@foodie's note
 95 Shares</des>
                 <type>5</type>
                 <url>https://www.example.com/item/1?x=1&amp;y=2</url>
         </appmsg>
 </msg>`
 	c := decode(1, xml, "Alice", nil).Content
-	if !strings.HasPrefix(c, "[链接]") || !strings.Contains(c, "我说这家纽约zui好吃台湾菜应该没人反对吧") ||
-		!strings.Contains(c, "@曼迪酱's note") || !strings.Contains(c, "https://www.example.com/item/1?x=1&y=2") ||
+	if !strings.HasPrefix(c, "[link]") || !strings.Contains(c, "Best Food Spot Review") ||
+		!strings.Contains(c, "@foodie's note") || !strings.Contains(c, "https://www.example.com/item/1?x=1&y=2") ||
 		strings.Contains(c, "<appmsg") {
 		t.Errorf("content = %q", c)
 	}
 }
 
 func TestLongNonXMLLinkTruncatesOnCharBoundary(t *testing.T) {
-	c := decode(49, strings.Repeat("好", 220), "Alice", nil).Content
-	if c != "[链接] "+strings.Repeat("好", 200)+"..." {
+	c := decode(49, strings.Repeat("\u597d", 220), "Alice", nil).Content
+	if c != "[link] "+strings.Repeat("\u597d", 200)+"..." {
 		t.Errorf("content = %q", c)
 	}
 }
@@ -227,7 +228,7 @@ func TestLongNonXMLLinkTruncatesOnCharBoundary(t *testing.T) {
 func TestDecodeChatHistoryUsesRequestedBucket(t *testing.T) {
 	xml := `<msg><appmsg><title>Chat History</title><type>19</type><recorditem><![CDATA[<recordinfo><datalist count="2"><dataitem datatype="1"><sourcename>A</sourcename><sourcetime>2026-04-29 21:15</sourcetime><datadesc>first</datadesc></dataitem><dataitem datatype="1"><sourcename>B</sourcename><sourcetime>2026-04-29 21:59</sourcetime><datadesc>second</datadesc></dataitem></datalist></recordinfo>]]></recorditem></appmsg></msg>`
 	got := decodeWith(49, xml, "Alice", nil, tgtime.Hours(1), nil).Content
-	want := "[聊天记录] Chat History (2条)\n        [2026-04-29 21:00]\n        A: first\n        B: second"
+	want := "[chat history] Chat History (2 items)\n        [2026-04-29 21:00]\n        A: first\n        B: second"
 	if got != want {
 		t.Errorf("content =\n%q\nwant\n%q", got, want)
 	}
@@ -238,7 +239,7 @@ func TestDecodeNestedRecordXMLReadsFieldsAroundIt(t *testing.T) {
 	// its own items carry the same field names.
 	xml := `<msg><appmsg><title>Outer</title><type>19</type><recorditem><![CDATA[<recordinfo><datalist count="1"><dataitem datatype="17" dataid="n"><datatitle>Inner</datatitle><recordxml><recordinfo><title>Inner</title><desc>C: hi</desc><datalist count="1"><dataitem datatype="1"><sourcename>C</sourcename><sourcetime>2026-05-01 09:00</sourcetime><datadesc>hi</datadesc></dataitem></datalist></recordinfo></recordxml><sourcename>B</sourcename><sourcetime>2026-05-01 10:05</sourcetime></dataitem></datalist></recordinfo>]]></recorditem></appmsg></msg>`
 	got := decodeWith(49, xml, "Alice", nil, tgtime.PerMessage, nil).Content
-	want := "[聊天记录] Outer (1条)\n        [2026-05-01 10:05] B: [聊天记录] Inner (1条)\n                  [2026-05-01 09:00] C: hi"
+	want := "[chat history] Outer (1 items)\n        [2026-05-01 10:05] B: [chat history] Inner (1 items)\n                  [2026-05-01 09:00] C: hi"
 	if got != want {
 		t.Errorf("content =\n%q\nwant\n%q", got, want)
 	}
@@ -251,8 +252,8 @@ func TestDecodeNestedChatHistoryStopsAtDepthLimit(t *testing.T) {
 	}
 	xml := `<msg><appmsg><title>L0</title><type>19</type><recorditem><![CDATA[<recordinfo><datalist>` + record + `</datalist></recordinfo>]]></recorditem></appmsg></msg>`
 	c := decode(49, xml, "Alice", nil).Content
-	if !strings.Contains(c, fmt.Sprintf("[聊天记录] L%d (1条)", maxChatHistoryDepth)) ||
-		!strings.Contains(c, fmt.Sprintf("S: [记录] L%d", maxChatHistoryDepth+1)) ||
+	if !strings.Contains(c, fmt.Sprintf("[chat history] L%d (1 items)", maxChatHistoryDepth)) ||
+		!strings.Contains(c, fmt.Sprintf("S: [record] L%d", maxChatHistoryDepth+1)) ||
 		strings.Contains(c, "deepest") {
 		t.Errorf("content = %s", c)
 	}
@@ -264,11 +265,11 @@ func TestDecodeQuote(t *testing.T) {
 		names           map[string]string
 	}{
 		{"prefers resolved sender over embedded name",
-			`<msg><appmsg><title>回复内容</title><type>57</type><refermsg><type>1</type><displayname>Group Bob</displayname><chatusr>tgid_bob</chatusr><content>引用内容</content></refermsg></appmsg></msg>`,
-			"> Remark Bob: 引用内容\n 回复内容", map[string]string{"tgid_bob": "Remark Bob"}},
+			`<msg><appmsg><title>Reply body</title><type>57</type><refermsg><type>1</type><displayname>Group Bob</displayname><chatusr>wxid_bob</chatusr><content>Quoted body</content></refermsg></appmsg></msg>`,
+			"> Remark Bob: Quoted body\n Reply body", map[string]string{"wxid_bob": "Remark Bob"}},
 		{"quoted group image",
-			"<msg><appmsg><title>回复图片</title><type>57</type><refermsg><type>3</type><chatusr>tgid_abc</chatusr><content>tgid_abc:\n&lt;msg&gt;&lt;img cdnthumbwidth=\"180\" cdnthumbheight=\"153\" length=\"38186\" /&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>",
-			"> Bob: [img]\n 回复图片", map[string]string{"tgid_abc": "Bob"}},
+			"<msg><appmsg><title>Reply image</title><type>57</type><refermsg><type>3</type><chatusr>wxid_abc</chatusr><content>wxid_abc:\n&lt;msg&gt;&lt;img cdnthumbwidth=\"180\" cdnthumbheight=\"153\" length=\"38186\" /&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>",
+			"> Bob: [img]\n Reply image", map[string]string{"wxid_abc": "Bob"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := decodeWith(49, tc.xml, "Alice", nil, tgtime.Minutes(1), names(tc.names)).Content
@@ -278,14 +279,14 @@ func TestDecodeQuote(t *testing.T) {
 		})
 	}
 
-	quotedFile := `<msg><appmsg><title>收到</title><type>57</type><refermsg><content>&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;plan.pdf&lt;/title&gt;&lt;type&gt;6&lt;/type&gt;&lt;appattach&gt;&lt;totallen&gt;2048&lt;/totallen&gt;&lt;fileext&gt;pdf&lt;/fileext&gt;&lt;/appattach&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content><displayname>Bob</displayname><type>49</type></refermsg></appmsg></msg>`
-	if c := decode(49, quotedFile, "Alice", nil).Content; !strings.HasPrefix(c, "> Bob: [文件] plan.pdf") || strings.Contains(c, "未知") {
+	quotedFile := `<msg><appmsg><title>Got it</title><type>57</type><refermsg><content>&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;plan.pdf&lt;/title&gt;&lt;type&gt;6&lt;/type&gt;&lt;appattach&gt;&lt;totallen&gt;2048&lt;/totallen&gt;&lt;fileext&gt;pdf&lt;/fileext&gt;&lt;/appattach&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content><displayname>Bob</displayname><type>49</type></refermsg></appmsg></msg>`
+	if c := decode(49, quotedFile, "Alice", nil).Content; !strings.HasPrefix(c, "> Bob: [file] plan.pdf") || strings.Contains(c, "unknown") {
 		t.Errorf("quoted file content = %q", c)
 	}
 
-	nested := "<msg><appmsg><title>外层回复文本</title><type>57</type><refermsg><type>1</type><displayname>Bob</displayname><content>tgid_bob:\n被引用的占位文本\n&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;嵌套引用标题&lt;/title&gt;&lt;type&gt;57&lt;/type&gt;&lt;refermsg&gt;&lt;type&gt;3&lt;/type&gt;&lt;chatusr&gt;tgid_alice&lt;/chatusr&gt;&lt;content&gt;tgid_alice:\n&amp;lt;msg&amp;gt;&amp;lt;img aeskey=\"img-key\" /&amp;gt;&amp;lt;/msg&amp;gt;&lt;/content&gt;&lt;/refermsg&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>"
-	c := decodeWith(49, nested, "Alice", nil, tgtime.Minutes(1), names(map[string]string{"tgid_alice": "Alice", "tgid_bob": "Bob"})).Content
-	for _, want := range []string{"被引用的占位文本", "嵌套引用标题", "外层回复文本"} {
+	nested := "<msg><appmsg><title>Outer reply text</title><type>57</type><refermsg><type>1</type><displayname>Bob</displayname><content>wxid_bob:\nQuoted placeholder text\n&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;Nested quote title&lt;/title&gt;&lt;type&gt;57&lt;/type&gt;&lt;refermsg&gt;&lt;type&gt;3&lt;/type&gt;&lt;chatusr&gt;wxid_alice&lt;/chatusr&gt;&lt;content&gt;wxid_alice:\n&amp;lt;msg&amp;gt;&amp;lt;img aeskey=\"img-key\" /&amp;gt;&amp;lt;/msg&amp;gt;&lt;/content&gt;&lt;/refermsg&gt;&lt;/appmsg&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>"
+	c := decodeWith(49, nested, "Alice", nil, tgtime.Minutes(1), names(map[string]string{"wxid_alice": "Alice", "wxid_bob": "Bob"})).Content
+	for _, want := range []string{"Quoted placeholder text", "Nested quote title", "Outer reply text"} {
 		if !strings.Contains(c, want) {
 			t.Errorf("nested quote lacks %q: %q", want, c)
 		}
@@ -297,7 +298,7 @@ func TestDecodeQuote(t *testing.T) {
 
 func TestParseSenderPrefix(t *testing.T) {
 	for _, tc := range []struct{ in, id, rest string }{
-		{"tgid_a:\nHi", "tgid_a", "Hi"},
+		{"wxid_a:\nHi", "wxid_a", "Hi"},
 		{"room@chatroom:\nHi", "room@chatroom", "Hi"},
 		{"gh_x y:\nz", "gh_x y", "z"},
 		{"a-b@c:\n\nd", "a-b@c", "d"},
@@ -306,11 +307,11 @@ func TestParseSenderPrefix(t *testing.T) {
 		{":abc", "", ":abc"},
 		{"ab:\nx", "", "ab:\nx"},
 		{"a b:\nc", "", "a b:\nc"},
-		{"中文名:\nx", "", "中文名:\nx"},
+		{"\u4e2d\u6587\u540d:\nx", "", "\u4e2d\u6587\u540d:\nx"},
 		{"abc:", "", "abc:"},
 		{"https://example.com/a", "", "https://example.com/a"},
 		{"note:remember this", "", "note:remember this"},
-		{"tgid_a: Hi", "", "tgid_a: Hi"},
+		{"wxid_a: Hi", "", "wxid_a: Hi"},
 		{"x y:abc:\nz", "", "x y:abc:\nz"},
 	} {
 		id, rest := ParseSenderPrefix(tc.in)
@@ -352,8 +353,8 @@ func zlibStream(t *testing.T, text []byte) []byte {
 func cat(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 func TestDecompress(t *testing.T) {
-	big := strings.Repeat("长消息", 100_000)
-	nihao := zstdFrame(t, []byte("你好你好你好你好"))
+	big := strings.Repeat("\u957f\u6d88\u606f", 100_000)
+	nihao := zstdFrame(t, []byte("\u4f60\u597d\u4f60\u597d\u4f60\u597d\u4f60\u597d"))
 	lone := skippableFrame([]byte("hi"))
 	for _, tc := range []struct {
 		name string
@@ -361,7 +362,7 @@ func TestDecompress(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		{"zstd", zstdFrame(t, []byte("你好")), "你好", true},
+		{"zstd", zstdFrame(t, []byte("\u4f60\u597d")), "\u4f60\u597d", true},
 		{"zstd large", zstdFrame(t, []byte(big)), big, true},
 		{"two zstd frames", cat(zstdFrame(t, []byte("ab")), zstdFrame(t, []byte("cd"))), "abcd", true},
 		{"skippable frames", cat(skippableFrame([]byte("xyz")), zstdFrame(t, []byte("ab")), skippableFrame(nil)), "ab", true},
@@ -374,10 +375,10 @@ func TestDecompress(t *testing.T) {
 		{"zstd trailing bytes", cat(zstdFrame(t, []byte("ab")), []byte("tail")), "", false},
 		{"zstd one trailing byte", cat(zstdFrame(t, []byte("x")), []byte{0x28}), "", false},
 		{"empty frame then text", cat(zstdFrame(t, nil), zstdFrame(t, []byte("ok"))), "ok", true},
-		{"zlib", zlibStream(t, []byte("旧版")), "旧版", true},
+		{"zlib", zlibStream(t, []byte("\u65e7\u7248")), "\u65e7\u7248", true},
 		{"empty zlib", zlibStream(t, nil), "", false},
 		{"plain ascii", []byte("plain text"), "plain text", true},
-		{"plain utf8", []byte("纯文本"), "纯文本", true},
+		{"plain utf8", []byte("\u7eaf\u6587\u672c"), "\u7eaf\u6587\u672c", true},
 		{"empty", nil, "", false},
 		{"binary", []byte{0xff, 0x00}, "", false},
 		{"zstd magic only", []byte{0x28, 0xB5, 0x2F, 0xFD}, "", false},

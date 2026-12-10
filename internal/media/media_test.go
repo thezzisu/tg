@@ -15,12 +15,12 @@ import (
 	"testing"
 
 	"github.com/gen2brain/h265/hevc"
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 func TestKeysForVector(t *testing.T) {
-	k := KeysFor(1020215821, dict.AccountIDPrefix+"7286922865011")
+	k := KeysFor(1020215821, paths.AccountIDPrefix+"7286922865011")
 	if got := string(k.AES[:]); got != "68ec773d54b0245b" {
 		t.Fatalf("AES key = %q", got)
 	}
@@ -50,7 +50,7 @@ func TestKVCommCode(t *testing.T) {
 	}
 }
 
-func testAccount() string { return dict.AccountIDPrefix + "1234567" }
+func testAccount() string { return paths.AccountIDPrefix + "1234567" }
 
 func kvcommWith(t *testing.T, codes ...uint64) string {
 	dir := t.TempDir()
@@ -165,7 +165,7 @@ func TestDecryptV2(t *testing.T) {
 		{"head only", jpg, nil, nil, Plain, "jpg"},
 		{"block aligned head gets a padding block", pngHead, []byte("middle"), []byte("tail"), Plain, "png"},
 		{"head middle tail", jpg, []byte("plain middle"), []byte("xor tail"), Plain, "jpg"},
-		{"tggf head", append(slices.Clone(dict.StickerMagic), 1, 2, 3), nil, []byte("t"), TGGF, "tggf"},
+		{"wxgf head", append(slices.Clone(wxgfMagic), 1, 2, 3), nil, []byte("t"), WXGF, "wxgf"},
 		{"unknown head", []byte("nothing known here"), nil, nil, Unknown, ""},
 	}
 	for _, c := range cases {
@@ -215,7 +215,7 @@ func TestClassifyAndDetectExt(t *testing.T) {
 		{[]byte("\x00\x00\x00\x18ftypmif1"), Format{Plain, "heic"}},
 		{[]byte("\x00\x00\x00\x18ftyp"), Format{Unknown, ""}}, // too short for a brand
 		{[]byte{0x42, 0x4D, 0}, Format{Plain, "bmp"}},
-		{append(slices.Clone(dict.StickerMagic), 0x13, 0, 0, 0), Format{TGGF, "tggf"}},
+		{append(slices.Clone(wxgfMagic), 0x13, 0, 0, 0), Format{WXGF, "wxgf"}},
 		{slices.Concat(v2Magic, []byte{1, 2}), Format{V2, ""}},
 		{[]byte{0xFF}, Format{Unknown, ""}},
 		{nil, Format{Unknown, ""}},
@@ -245,10 +245,10 @@ func TestPKCS7Unpad(t *testing.T) {
 	}
 }
 
-func TestTGGFPartition(t *testing.T) {
+func TestWXGFPartition(t *testing.T) {
 	hevc := []byte("\x00\x00\x00\x01\x40\x01\x0c\x01")
 	short := []byte("\x00\x00\x01\x42")
-	tggf := func(parts ...[]byte) []byte { return slices.Concat(append([][]byte{dict.StickerMagic}, parts...)...) }
+	wxgf := func(parts ...[]byte) []byte { return slices.Concat(append([][]byte{wxgfMagic}, parts...)...) }
 	be := func(n int) []byte { return binary.BigEndian.AppendUint32(nil, uint32(n)) }
 
 	cases := []struct {
@@ -256,14 +256,14 @@ func TestTGGFPartition(t *testing.T) {
 		data []byte
 		want []byte
 	}{
-		{"length-prefixed NAL", tggf([]byte("\x08abc"), be(len(hevc)), hevc, []byte("tail")), hevc},
-		{"longest prefixed NAL wins", tggf([]byte("\x08abc"), be(len(short)), short, be(len(hevc)), hevc), hevc},
-		{"oversized prefix falls back to first start code", tggf([]byte("\x08abc"), be(999), hevc), hevc},
-		{"no start code", tggf([]byte("\x08abcdefgh")), nil},
-		{"not tggf", slices.Concat([]byte("JUNK\x08abc"), be(len(hevc)), hevc), nil},
+		{"length-prefixed NAL", wxgf([]byte("\x08abc"), be(len(hevc)), hevc, []byte("tail")), hevc},
+		{"longest prefixed NAL wins", wxgf([]byte("\x08abc"), be(len(short)), short, be(len(hevc)), hevc), hevc},
+		{"oversized prefix falls back to first start code", wxgf([]byte("\x08abc"), be(999), hevc), hevc},
+		{"no start code", wxgf([]byte("\x08abcdefgh")), nil},
+		{"not wxgf", slices.Concat([]byte("JUNK\x08abc"), be(len(hevc)), hevc), nil},
 	}
 	for _, c := range cases {
-		got, err := TGGFPartition(c.data)
+		got, err := WXGFPartition(c.data)
 		if c.want == nil {
 			if err == nil {
 				t.Errorf("%s: got %q, want error", c.name, got)
@@ -535,7 +535,7 @@ func encodePureGoHEVC(t *testing.T, w, h int, chroma hevc.ChromaFormat, fullRang
 	return hevc.MarshalAnnexB(nals)
 }
 
-func TestBuiltInHEVCAndTGGFToJPEG(t *testing.T) {
+func TestBuiltInHEVCAndWXGFToJPEG(t *testing.T) {
 	if got := ResolveHEVCDecoder(env.Env{}); got != BuiltInHEVCDecoder {
 		t.Fatalf("default ResolveHEVCDecoder = %q, want %q", got, BuiltInHEVCDecoder)
 	}
@@ -556,16 +556,16 @@ func TestBuiltInHEVCAndTGGFToJPEG(t *testing.T) {
 		stream := encodePureGoHEVC(t, c.w, c.h, c.chroma, c.fullRange)
 		streams = append(streams, stream)
 
-		// Wrap inside a TGGF container and convert with no external ffmpeg.
-		tggf := slices.Concat(
-			dict.StickerMagic,
+		// Wrap inside a WXGF container and convert with no external ffmpeg.
+		wxgf := slices.Concat(
+			wxgfMagic,
 			[]byte{0x08, 'a', 'b', 'c'},
 			binary.BigEndian.AppendUint32(nil, uint32(len(stream))),
 			stream,
 		)
-		jpgBytes, err := TGGFToJPEG(BuiltInHEVCDecoder, tggf)
+		jpgBytes, err := WXGFToJPEG(BuiltInHEVCDecoder, wxgf)
 		if err != nil {
-			t.Fatalf("%s TGGFToJPEG: %v", c.name, err)
+			t.Fatalf("%s WXGFToJPEG: %v", c.name, err)
 		}
 		if DetectExt(jpgBytes) != "jpg" {
 			t.Fatalf("%s output is not jpg", c.name)

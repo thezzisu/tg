@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/logx"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/logx"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 // SessionDB is the session database's path in the store.
@@ -34,7 +34,7 @@ func (s SessionRef) IsGroup() bool { return strings.HasSuffix(s.Username, "@chat
 // resolves without contacts: empty, an account id, a gh_ id, or a group id.
 func DirectID(query string) (string, bool) {
 	q := strings.TrimSpace(query)
-	ok := q == "" || strings.HasPrefix(q, dict.AccountIDPrefix) || strings.HasPrefix(q, "gh_") ||
+	ok := q == "" || strings.HasPrefix(q, paths.AccountIDPrefix) || strings.HasPrefix(q, "gh_") ||
 		strings.Contains(q, "@chatroom")
 	return q, ok
 }

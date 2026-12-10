@@ -14,7 +14,8 @@ import (
 	sqlite3 "github.com/ncruces/go-sqlite3"
 )
 
-//go:embed wasm/sqlcipher.wasm
+//go:generate ../../wasm/sqlcipher/build.sh
+//go:embed sqlcipher.wasm
 var binary []byte
 
 func init() {

@@ -2,63 +2,25 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
-	"slices"
-	"strings"
+	"os/signal"
+	"runtime"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/render"
+	"github.com/thezzisu/tg/internal/capture"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/render"
 )
 
-// retiredCommands are former subcommands. They stay out of the default
-// `messages` rewrite so they fail as unknown subcommands instead of being
-// read as session names.
-var retiredCommands = []string{"decrypt", "refresh", "sql", "image", "file", "sticker", "emoji", "voice"}
+var errSilentExit = errors.New("silent exit")
 
-func isKnownCommand(root *cobra.Command, name string) bool {
-	if name == cobra.ShellCompRequestCmd || name == cobra.ShellCompNoDescRequestCmd {
-		return true
-	}
-	for _, c := range root.Commands() {
-		if c.Name() == name || slices.Contains(c.Aliases, name) {
-			return true
-		}
-	}
-	return false
-}
-
-// firstPositionalIndex finds the first non-flag argument after optional
-// leading `--json` so both `tg <chat> --json` and `tg --json <chat>` work.
-func firstPositionalIndex(args []string) int {
-	for i := 1; i < len(args); i++ {
-		a := args[i]
-		if a == "--json" || strings.HasPrefix(a, "--json=") {
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			return -1
-		}
-		return i
-	}
-	return -1
-}
-
-// rewriteArgs inserts `messages` when the first positional argument is neither
-// a known subcommand nor a retired subcommand, so `tg <chat>` reads that chat.
-func rewriteArgs(args []string, known func(string) bool) []string {
-	idx := firstPositionalIndex(args)
-	if idx < 0 {
-		return args
-	}
-	first := args[idx]
-	if first == "help" || known(first) || slices.Contains(retiredCommands, first) {
-		return args
-	}
-	return slices.Concat(args[:idx], []string{"messages"}, args[idx:])
+func signalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 // runError is a failure after arguments parsed (exit 1); anything else
@@ -69,18 +31,25 @@ func (e runError) Error() string { return e.err.Error() }
 func (e runError) Unwrap() error { return e.err }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "__uprobe" {
+		ctx, stop := signalContext()
+		defer stop()
+		if err := capture.RunUprobeHelper(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 && os.Getenv("SUDO_UID") != "" {
+		fmt.Fprintln(os.Stderr, "error: Do not run tg with sudo; run 'tg keys login' directly as your normal user (it invokes sudo internally only for the kernel probe).")
+		os.Exit(1)
+	}
+
 	cobra.EnableCommandSorting = false
 	e := env.FromProcess()
 	root, jsonMode := newRoot(e)
-	known := func(name string) bool { return isKnownCommand(root, name) }
-	args := rewriteArgs(os.Args, known)
-	var err error
-	if pos := firstPositionalIndex(args); pos >= 1 && slices.Contains(retiredCommands, args[pos]) {
-		err = fmt.Errorf("unrecognized subcommand '%s'", args[pos])
-	} else {
-		root.SetArgs(args[1:])
-		_, err = root.ExecuteC()
-	}
+	_, err := root.ExecuteC()
 	if err == nil {
 		return
 	}

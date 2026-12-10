@@ -6,16 +6,16 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/sqlcipher"
 )
 
 func TestLikeContainsEscapesWildcards(t *testing.T) {
 	cases := map[string]string{
-		"needle": "%needle%",
-		"100%_":  `%100\%\_%`,
-		`a\b`:    `%a\\b%`,
-		"":       "%%",
-		"吃饭%":    `%吃饭\%%`,
+		"needle":        "%needle%",
+		"100%_":         `%100\%\_%`,
+		`a\b`:           `%a\\b%`,
+		"":              "%%",
+		"\u5403\u996d%": "%\u5403\u996d\\%%",
 	}
 	for in, want := range cases {
 		if got := LikeContains(in); got != want {
@@ -55,8 +55,8 @@ func TestLikeMatchFollowsSQLLike(t *testing.T) {
 	}{
 		{"<msg><WCPayInfo>", []string{"wcpayinfo"}, false, true},
 		{"<msg><wcpayinfo>", []string{"WCPAYINFO"}, false, true},
-		{"收款 ÄB", []string{"äb"}, false, false}, // non-ASCII letters keep their case
-		{"收款 ÄB", []string{"收款"}, false, true},
+		{"paid \u00c4B", []string{"\u00e4b"}, false, false}, // non-ASCII letters keep their case
+		{"paid \u00c4B", []string{"paid"}, false, true},
 		{"100%", []string{"0%"}, false, true},
 		{"100", []string{"1%0"}, false, false}, // % is literal
 		{"alpha beta", []string{"alpha", "gamma"}, false, false},

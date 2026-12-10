@@ -1,4 +1,4 @@
-module github.com/xiaotianxt/tg
+module github.com/thezzisu/tg
 
 go 1.27.3
 
@@ -10,6 +10,7 @@ require (
 	github.com/tetratelabs/wazero v1.11.0
 	golang.org/x/arch v0.33.0
 	golang.org/x/sys v0.50.0
+	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )
 

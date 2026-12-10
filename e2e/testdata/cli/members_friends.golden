@@ -1,9 +1,9 @@
 exit: 0
-Group: 项目群 (team@chatroom)
+Group: Project Team (team@chatroom)
 Cached members: 6
 Locally confirmed friends: 2
 Note: conservative local relationship evidence only; not a live or reciprocal friendship check.
 
 Display Name             Username
-Bob                      tgid_bob
-爱丽丝                      tgid_alice
+Ally                     wxid_alice
+Bob                      wxid_bob

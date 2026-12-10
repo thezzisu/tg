@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/xiaotianxt/tg/internal/history"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/history"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 // Term escapes a single-line field (a name or id) for the terminal: control

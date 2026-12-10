@@ -3,14 +3,13 @@ package export
 import (
 	"bufio"
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/xiaotianxt/tg/internal/dict"
 )
 
 // writeArchive writes chat.txt, chat.csv and chat.json into dir.
@@ -56,9 +55,9 @@ func writeFile(path string, write func(io.Writer) error) error {
 // `[time] sender: content` line per message. msgs is not empty.
 func writeTXT(w io.Writer, username, displayName string, msgs []message) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s 聊天记录: %s (%s)\n", dict.AppDisplayName, displayName, username)
-	fmt.Fprintf(&b, "总消息数: %d\n", len(msgs))
-	fmt.Fprintf(&b, "时间范围: %s ~ %s\n", msgs[0].Time, msgs[len(msgs)-1].Time)
+	fmt.Fprintf(&b, "Chat History: %s (%s)\n", displayName, username)
+	fmt.Fprintf(&b, "Total messages: %d\n", len(msgs))
+	fmt.Fprintf(&b, "Time range: %s ~ %s\n", msgs[0].Time, msgs[len(msgs)-1].Time)
 	b.WriteString(strings.Repeat("=", 60) + "\n\n")
 	if _, err := io.WriteString(w, b.String()); err != nil {
 		return err
@@ -72,31 +71,26 @@ func writeTXT(w io.Writer, username, displayName string, msgs []message) error {
 }
 
 // writeCSV writes a UTF-8 BOM (for spreadsheet apps), the header row, and
-// one row per message.
+// one row per message using encoding/csv.
 func writeCSV(w io.Writer, msgs []message) error {
-	if _, err := io.WriteString(w, "\xef\xbb\xbf时间,发送者,类型,内容\n"); err != nil {
+	if _, err := io.WriteString(w, "\xef\xbb\xbf"); err != nil {
+		return err
+	}
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{"Time", "Sender", "Type", "Content"}); err != nil {
 		return err
 	}
 	for _, m := range msgs {
-		line := csvField(m.Time) + "," + csvField(m.Sender) + "," + csvField(m.TypeName) + "," + csvField(m.Content) + "\n"
-		if _, err := io.WriteString(w, line); err != nil {
+		if err := cw.Write([]string{m.Time, m.Sender, m.TypeName, m.Content}); err != nil {
 			return err
 		}
 	}
-	return nil
-}
-
-// csvField quotes a field holding a comma, quote or line break, doubling
-// embedded quotes.
-func csvField(s string) string {
-	if !strings.ContainsAny(s, ",\"\n\r") {
-		return s
-	}
-	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	cw.Flush()
+	return cw.Error()
 }
 
 // writeJSON writes a pretty-printed array of messages without a trailing
-// newline and without HTML escaping, as the Rust export did.
+// newline and without HTML escaping.
 func writeJSON(w io.Writer, msgs []message) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

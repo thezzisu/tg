@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/xiaotianxt/tg/internal/dict"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 // On Windows x64 (Microsoft x64 ABI), the first two integer/pointer arguments
@@ -235,7 +235,7 @@ func (u *peUnwindTable) chainedParent(unwindInfoRVA uint32) (peRuntimeFunction, 
 
 func findWinX64Hook(text, rdata *sectionData, dataStart, dataEnd uint64, unwind *peUnwindTable) (uint32, error) {
 	candidates := map[uint64]bool{}
-	for _, anchorOffset := range findBytes(rdata.data, dict.CipherConfigAnchor) {
+	for _, anchorOffset := range findBytes(rdata.data, paths.CipherConfigAnchor) {
 		anchorRVA := rdata.address + uint64(anchorOffset)
 		for _, firstRef := range findX86RIPRefs(text, winX64LeaRDX, anchorRVA) {
 			if firstRef < 7 || !bytesEqual(text.data, firstRef-7, winX64LeaRCX[:]) {

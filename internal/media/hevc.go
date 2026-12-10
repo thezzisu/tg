@@ -17,7 +17,7 @@ const jpegQuality = 92
 func decodeHEVCToJPEG(stream []byte, threads int) ([]byte, error) {
 	nals := hevc.SplitAnnexB(stream)
 	if len(nals) == 0 {
-		return nil, errors.New("tggf stream contains no HEVC NAL units")
+		return nil, errors.New("wxgf stream contains no HEVC NAL units")
 	}
 	var dec hevc.Decoder
 	dec.Threads(threads)
@@ -49,9 +49,9 @@ func decodeHEVCToJPEG(stream []byte, threads int) ([]byte, error) {
 	}
 	if first == nil {
 		if firstErr != nil {
-			return nil, fmt.Errorf("hevc tggf decode failed: %w", firstErr)
+			return nil, fmt.Errorf("hevc wxgf decode failed: %w", firstErr)
 		}
-		return nil, errors.New("hevc tggf decode produced no picture")
+		return nil, errors.New("hevc wxgf decode produced no picture")
 	}
 	defer first.Release()
 
@@ -61,7 +61,7 @@ func decodeHEVCToJPEG(stream []byte, threads int) ([]byte, error) {
 	}
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
-		return nil, fmt.Errorf("encode tggf JPEG: %w", err)
+		return nil, fmt.Errorf("encode wxgf JPEG: %w", err)
 	}
 	return out.Bytes(), nil
 }

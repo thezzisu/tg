@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 // Size selects which cached copy of an image Cache.Load prefers.
@@ -99,8 +99,7 @@ var ErrNoMediaBase = errors.New("Local media cache not found; images are only av
 // covers.
 var ErrNotCached = errors.New("not in the local cache (never downloaded, or cleared)")
 
-// Cache loads cached images of one chat by id, for `tg media` and the MCP
-// get_media tool.
+// Cache loads cached images of one chat by id for `tg media`.
 type Cache struct {
 	env  env.Env
 	base string
@@ -175,7 +174,7 @@ func (c *Cache) Find(id string, size Size) (Location, error) {
 }
 
 // Load returns the image cached under id as JPEG, PNG, GIF or WebP,
-// decrypting V2 files and converting TGGF pictures. Errors: ErrNotCached
+// decrypting V2 files and converting WXGF pictures. Errors: ErrNotCached
 // when absent, otherwise a description of why the copy cannot be read.
 func (c *Cache) Load(id string, size Size) (CachedImage, error) {
 	loc, err := c.Find(id, size)
@@ -198,12 +197,12 @@ func (c *Cache) Load(id string, size Size) (CachedImage, error) {
 		}
 		data, f = dec.Data, dec.Format
 	}
-	if f.Kind == TGGF {
+	if f.Kind == WXGF {
 		ffmpeg, err := FFmpegPath(c.env)
 		if err != nil {
 			return CachedImage{}, err
 		}
-		if data, err = TGGFToJPEG(ffmpeg, data); err != nil {
+		if data, err = WXGFToJPEG(ffmpeg, data); err != nil {
 			return CachedImage{}, err
 		}
 		f = Format{Kind: Plain, Ext: "jpg"}

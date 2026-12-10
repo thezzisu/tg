@@ -1,14 +1,10 @@
 // Package media finds and decodes the client's local media cache: base
 // directory discovery, the export media index, the per-id image cache, media
-// keys from kvcomm, V2 .dat decryption, sticker decryption and HEVC to JPEG
-// conversion through ffmpeg.
+// keys from kvcomm, V2 .dat decryption, sticker decryption and WXGF HEVC to
+// JPEG conversion.
 package media
 
-import (
-	"bytes"
-
-	"github.com/xiaotianxt/tg/internal/dict"
-)
+import "bytes"
 
 // Kind is what a cached file's leading bytes say it is.
 type Kind int
@@ -20,20 +16,22 @@ const (
 	Plain
 	// V2 is an encrypted V2 .dat file that needs media keys.
 	V2
-	// TGGF is the upstream sticker container wrapping an HEVC picture; it
-	// needs ffmpeg to become a JPEG.
-	TGGF
+	// WXGF is the sticker/image container wrapping an HEVC picture.
+	WXGF
 )
 
 // Format is the classification of a file header.
 type Format struct {
 	Kind Kind
-	// Ext is the file extension for Plain, "tggf" for TGGF, "" otherwise.
+	// Ext is the file extension for Plain, "wxgf" for WXGF, "" otherwise.
 	Ext string
 }
 
-// v2Magic starts every V2 .dat file.
-var v2Magic = []byte{0x07, 0x08, 0x56, 0x32, 0x08, 0x07}
+// v2Magic starts every V2 .dat file; wxgfMagic starts every WXGF HEVC container.
+var (
+	v2Magic   = []byte{0x07, 0x08, 0x56, 0x32, 0x08, 0x07}
+	wxgfMagic = []byte("wxgf")
+)
 
 // v2HeaderLen is magic(6) + aesLen(4) + xorLen(4) + flag(1).
 const v2HeaderLen = 15
@@ -50,15 +48,15 @@ func Classify(header []byte) Format {
 	switch ext := DetectExt(header); ext {
 	case "bin":
 		return Format{Kind: Unknown}
-	case "tggf":
-		return Format{Kind: TGGF, Ext: ext}
+	case "wxgf":
+		return Format{Kind: WXGF, Ext: ext}
 	default:
 		return Format{Kind: Plain, Ext: ext}
 	}
 }
 
 // DetectExt names the file extension of decrypted content from its magic
-// bytes: png, jpg, webp, avif, heic, mp4, gif, bmp, tggf, or bin when
+// bytes: png, jpg, webp, avif, heic, mp4, gif, bmp, wxgf, or bin when
 // nothing matches.
 func DetectExt(data []byte) string {
 	switch {
@@ -81,8 +79,8 @@ func DetectExt(data []byte) string {
 		return "gif"
 	case bytes.HasPrefix(data, []byte{0x42, 0x4D}):
 		return "bmp"
-	case bytes.HasPrefix(data, dict.StickerMagic):
-		return "tggf"
+	case bytes.HasPrefix(data, wxgfMagic):
+		return "wxgf"
 	default:
 		return "bin"
 	}

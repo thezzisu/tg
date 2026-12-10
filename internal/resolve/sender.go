@@ -7,17 +7,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/decode"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/decode"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 // SelfName names the signed-in account in every message listing, so its
 // messages read the same in private chats, groups and structured queries.
-const SelfName = "我"
+const SelfName = "Me"
 
 // IsSelf reports whether senderID is the signed-in account.
 func IsSelf(senderID, account string) bool {
@@ -171,10 +171,10 @@ func nameMatches(value string, book contacts.Book, group GroupNames, mode contac
 }
 
 // Chat holds what sender inference needs about one session. It is the one
-// rule for messages, query, export and MCP: in a private chat a row without
+// rule for messages, query and export: in a private chat a row without
 // a sender, or sent by the partner, is the partner's; any other row is the
-// owner's, shown as 我. Group rows carry a sender prefix that decode
-// resolves; the owner's own group rows have none and fall back to 我.
+// owner's, shown as Me. Group rows carry a sender prefix that decode
+// resolves; the owner's own group rows have none and fall back to Me.
 type Chat struct {
 	Session SessionRef
 	// DisplayName is the session's display name.

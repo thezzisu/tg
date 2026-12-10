@@ -11,10 +11,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/par"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
+	"github.com/thezzisu/tg/internal/par"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
 )
 
 // TableName is the message table of a session: "Msg_" + md5(username) hex.
@@ -28,12 +27,14 @@ func QuoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
+const packedMetaColumn = "packed_info_data"
+
 // Quoted column names of a message table.
 var (
-	BodyCol   = QuoteIdent(dict.MsgBodyColumn)
-	MarkerCol = QuoteIdent(dict.MsgCompressionMarkerColumn)
-	SenderCol = QuoteIdent(dict.MsgSenderColumn)
-	PackedCol = QuoteIdent(dict.MsgPackedMetaColumn)
+	BodyCol   = QuoteIdent("message_content")
+	MarkerCol = QuoteIdent("WCDB_CT_message_content")
+	SenderCol = QuoteIdent("real_sender_id")
+	PackedCol = QuoteIdent(packedMetaColumn)
 )
 
 // compressedMarker is the compression marker value of a compressed body.
@@ -95,7 +96,7 @@ func collectSchemas(conn *sqlcipher.Conn, filter string, args []any) ([]Table, e
 			s.HasLocalID = true
 		case "sort_seq":
 			s.HasSortSeq = true
-		case dict.MsgPackedMetaColumn:
+		case packedMetaColumn:
 			s.HasPackedMeta = true
 		}
 		return nil

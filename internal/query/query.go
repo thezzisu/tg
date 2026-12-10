@@ -2,9 +2,6 @@
 // message shard: argument validation, the shard/rowid scan plan, decoded
 // and raw filters, global ordering and paging, and the table and JSON-lines
 // output of `tg query`. Callers never pass SQL.
-//
-// The MCP query tool calls Run with Options and gets structured rows back;
-// the CLI additionally validates an Output and writes rows with Output.Write.
 package query
 
 import (
@@ -16,9 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/strsearch"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/msgdb"
 )
 
 // Limits on query arguments.
@@ -81,8 +77,7 @@ type Options struct {
 	Sender string
 	// Since is inclusive, Until exclusive, on create_time.
 	Since, Until msgdb.Bound
-	// Limit caps the rows returned when Limited. MCP passes Limited=false
-	// to get every match; the CLI always pages.
+	// Limit caps the rows returned when Limited (--all-time sets Limited=false).
 	Limit   int
 	Limited bool
 	// Offset skips rows after global ordering.
@@ -100,7 +95,7 @@ type Row struct {
 	// Session is the chat's display name; SessionID its username.
 	Session   string
 	SessionID string
-	// Sender is the display name (我 for the account owner); SenderID the
+	// Sender is the display name (Me for the account owner); SenderID the
 	// account username, empty for system messages.
 	Sender   string
 	SenderID string
@@ -194,15 +189,15 @@ func (o Options) needsPostFilter() bool {
 // bodyMatches applies --contains and --not to a decoded body.
 func (o Options) bodyMatches(body string) bool {
 	if len(o.Contains) > 0 {
-		in := func(t string) bool { return strsearch.Contains(body, t) }
-		out := func(t string) bool { return !strsearch.Contains(body, t) }
+		in := func(t string) bool { return strings.Contains(body, t) }
+		out := func(t string) bool { return !strings.Contains(body, t) }
 		if o.Match == MatchAll && slices.ContainsFunc(o.Contains, out) ||
 			o.Match == MatchAny && !slices.ContainsFunc(o.Contains, in) {
 			return false
 		}
 	}
 	for _, t := range o.Not {
-		if strsearch.Contains(body, t) {
+		if strings.Contains(body, t) {
 			return false
 		}
 	}

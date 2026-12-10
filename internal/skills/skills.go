@@ -1,9 +1,8 @@
-// Package skills loads, resolves, renders, and installs bundled or
-// directory-overridden agent skills (`tg skills list|get|path|install`).
+// Package skills loads and resolves bundled or directory-overridden agent
+// skills (`tg skills list|get|path`).
 package skills
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,12 +13,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/xiaotianxt/tg"
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
+	"github.com/thezzisu/tg"
+	"github.com/thezzisu/tg/internal/env"
 )
 
-var skillDirs = []string{"skills", "skill-data"}
+const skillPrefix = "tg-"
 
 // File is one supplementary reference or template inside a skill directory.
 type File struct {
@@ -33,77 +31,73 @@ type Info struct {
 	Description string
 	Content     string
 	Files       []File
-	Hidden      bool
 	FSPath      string
 }
 
 // Catalog holds all discovered skills in alphabetical order.
 type Catalog struct {
 	Skills []Info
-	Roots  []string
+	Root   string
 }
 
 // Load discovers skills from $TG_SKILLS_DIR when set, or from the embedded
-// binary bundle. All skill text is rendered with the real app name via dict.
+// `skills/` filesystem. Directory names use `tg-<name>` and expose `<name>`.
 func Load(e env.Env) (Catalog, error) {
 	if custom := strings.TrimSpace(e.Var("TG_SKILLS_DIR")); custom != "" {
 		st, err := os.Stat(custom)
 		if err != nil || !st.IsDir() {
 			return Catalog{}, fmt.Errorf("Skills directory not found: %s", custom)
 		}
-		var dirs []string
-		for _, sub := range skillDirs {
-			if st, err := os.Stat(filepath.Join(custom, sub)); err == nil && st.IsDir() {
-				dirs = append(dirs, sub)
+		root := "."
+		if st, err := os.Stat(filepath.Join(custom, "skills")); err == nil && st.IsDir() {
+			root = "skills"
+		}
+		return loadFS(os.DirFS(custom), root, func(rel string) string {
+			if rel == "." {
+				return custom
 			}
-		}
-		if len(dirs) == 0 {
-			dirs = []string{"."}
-		}
-		return loadFS(os.DirFS(custom), dirs, func(rel string) string {
 			return filepath.Join(custom, filepath.FromSlash(rel))
 		}), nil
 	}
-	return loadFS(tg.BundledSkills, skillDirs, func(rel string) string {
+	return loadFS(tg.BundledSkills, "skills", func(rel string) string {
 		return "builtin:" + rel
 	}), nil
 }
 
-func loadFS(fsys fs.FS, roots []string, label func(string) string) Catalog {
+func loadFS(fsys fs.FS, root string, label func(string) string) Catalog {
+	entries, err := fs.ReadDir(fsys, root)
+	if err != nil {
+		return Catalog{Root: label(root)}
+	}
 	var all []Info
-	var foundRoots []string
-	for _, root := range roots {
-		entries, err := fs.ReadDir(fsys, root)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := path.Join(root, entry.Name())
+		raw, err := fs.ReadFile(fsys, path.Join(dir, "SKILL.md"))
 		if err != nil {
 			continue
 		}
-		foundRoots = append(foundRoots, label(root))
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			dir := path.Join(root, entry.Name())
-			raw, err := fs.ReadFile(fsys, path.Join(dir, "SKILL.md"))
-			if err != nil {
-				continue
-			}
-			rendered := dict.RenderAppNames(string(raw))
-			fm, ok := ParseFrontmatter(rendered)
-			if !ok {
-				continue
-			}
-			all = append(all, Info{
-				Name:        fm.Name,
-				Description: strings.Join(strings.Fields(fm.Description), " "),
-				Content:     rendered,
-				Files:       collectSupplementary(fsys, dir),
-				Hidden:      fm.Hidden,
-				FSPath:      label(dir),
-			})
+		content := string(raw)
+		fm, ok := ParseFrontmatter(content)
+		if !ok {
+			continue
 		}
+		name := strings.TrimPrefix(entry.Name(), skillPrefix)
+		if name == "" {
+			name = strings.TrimPrefix(fm.Name, skillPrefix)
+		}
+		all = append(all, Info{
+			Name:        name,
+			Description: strings.Join(strings.Fields(fm.Description), " "),
+			Content:     content,
+			Files:       collectSupplementary(fsys, dir),
+			FSPath:      label(dir),
+		})
 	}
 	slices.SortFunc(all, func(a, b Info) int { return strings.Compare(a.Name, b.Name) })
-	return Catalog{Skills: all, Roots: foundRoots}
+	return Catalog{Skills: all, Root: label(root)}
 }
 
 func collectSupplementary(fsys fs.FS, skillDir string) []File {
@@ -124,7 +118,7 @@ func collectSupplementary(fsys fs.FS, skillDir string) []File {
 			}
 			out = append(out, File{
 				Path:    sub + "/" + e.Name(),
-				Content: dict.RenderAppNames(string(raw)),
+				Content: string(raw),
 			})
 		}
 	}
@@ -132,19 +126,10 @@ func collectSupplementary(fsys fs.FS, skillDir string) []File {
 	return out
 }
 
-func (c Catalog) Visible() []Info {
-	var out []Info
-	for _, s := range c.Skills {
-		if !s.Hidden {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 func (c Catalog) Find(name string) (Info, bool) {
+	key := strings.TrimPrefix(strings.TrimSpace(name), skillPrefix)
 	for _, s := range c.Skills {
-		if s.Name == name {
+		if s.Name == key {
 			return s, true
 		}
 	}
@@ -159,7 +144,6 @@ func NotFoundError(name string) error {
 type Frontmatter struct {
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
-	Hidden      bool   `yaml:"hidden"`
 }
 
 // ParseFrontmatter decodes YAML frontmatter using gopkg.in/yaml.v3.
@@ -240,38 +224,4 @@ func TruncateDescription(desc string, maxRunes int) string {
 		return cut[:idx] + "..."
 	}
 	return cut + "..."
-}
-
-// Install writes the rendered SKILL.md (or thin discovery stub when stub=true)
-// into dir (default $CODEX_HOME/skills/tg or ~/.codex/skills/tg).
-func Install(e env.Env, dir string, stub bool) (string, error) {
-	if dir == "" {
-		home := e.Var("CODEX_HOME")
-		if home == "" {
-			if e.Home == "" {
-				return "", errors.New("HOME is not set; pass --dir to choose a skill directory")
-			}
-			home = filepath.Join(e.Home, ".codex")
-		}
-		dir = filepath.Join(home, "skills", "tg")
-	}
-	if st, err := os.Lstat(dir); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("%s is a symlink; remove it explicitly or choose --dir", dir)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("Cannot create %s: %w", dir, err)
-	}
-	template := tg.SkillTemplate
-	if stub {
-		raw, err := fs.ReadFile(tg.BundledSkills, "skills/tg/SKILL.md")
-		if err != nil {
-			return "", fmt.Errorf("Read bundled stub skill: %w", err)
-		}
-		template = string(raw)
-	}
-	dest := filepath.Join(dir, "SKILL.md")
-	if err := os.WriteFile(dest, []byte(dict.RenderAppNames(template)), 0o644); err != nil {
-		return "", fmt.Errorf("Cannot write %s: %w", dest, err)
-	}
-	return dest, nil
 }

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/xiaotianxt/tg/internal/keys"
+	"github.com/thezzisu/tg/internal/keys"
 )
 
 // captureDTraceScriptFmt installs a dtrace pid-provider probe on the system

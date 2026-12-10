@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/keys"
-	"github.com/xiaotianxt/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/keys"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 // A snapshot is a private copy of a live database and its WAL, taken

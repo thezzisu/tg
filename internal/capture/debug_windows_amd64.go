@@ -15,9 +15,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/keys"
-	"github.com/xiaotianxt/tg/internal/logx"
+	"github.com/thezzisu/tg/internal/keys"
+	"github.com/thezzisu/tg/internal/logx"
 )
 
 var (
@@ -587,7 +586,7 @@ func (s *winDebugSession) armModule(pid uint32, p *debuggedProc, base uintptr, m
 	p.armed = true
 	s.armProcessThreads(pid, hookVA)
 	if replaced {
-		logx.Infof("已重新附加到%s,请完成登录。", dict.AppLocalizedName)
+		logx.Infof("Re-attached to desktop client; complete sign-in.")
 	}
 	logx.Debugf("Armed Windows DR0 capture on pid %d at %#x (RVA %#x).", pid, hookVA, s.hookRVA)
 }
@@ -683,7 +682,7 @@ func (s *winDebugSession) handleEvent(ev *debugEvent) (*keys.Material, bool, err
 		// can poison the next WaitForDebugEvent, so just drop our handles.
 		s.dropProcess(ev.ProcessID)
 		if client && !s.hasArmedClient() {
-			logx.Infof("%s已退出,继续等待它重新打开并登录。", dict.AppLocalizedName)
+			logx.Infof("Desktop client exited; waiting for it to reopen and sign in.")
 		}
 		return nil, false, nil
 

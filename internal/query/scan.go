@@ -10,14 +10,14 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/decode"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/par"
-	"github.com/xiaotianxt/tg/internal/resolve"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/decode"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/par"
+	"github.com/thezzisu/tg/internal/resolve"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/internal/tgtime"
 )
 
 // Stream validates o, finds every matching message across the message
@@ -72,20 +72,6 @@ func Stream(st *store.Store, o Options, emit func(Row) error) error {
 		cands = cands[:min(o.Limit, len(cands))]
 	}
 	return s.emit(cands, emit)
-}
-
-// Run is Stream collected into a slice, for callers that page over the whole
-// result, such as the MCP query tool.
-func Run(st *store.Store, o Options) ([]Row, error) {
-	var out []Row
-	err := Stream(st, o, func(r Row) error {
-		out = append(out, r)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // queryContext is what the scan needs from contacts and argument resolution.

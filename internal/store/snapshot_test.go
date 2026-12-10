@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/sqlcipher"
 )
 
 func openRW(t *testing.T, path string) *sqlcipher.Conn {
@@ -242,7 +242,7 @@ func TestSweepSnapshotDirs(t *testing.T) {
 
 // TestCopiedWAL opens a private copy and verifies a row committed only to the WAL.
 func TestCopiedWAL(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "a b#%中")
+	dir := filepath.Join(t.TempDir(), "a b#%\u4e2d")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestCopiedWAL(t *testing.T) {
 	exec(t, w, "CREATE TABLE meta(n INTEGER)")
 	exec(t, w, "INSERT INTO meta VALUES (42)")
 
-	copyPath, err := snapshotDatabase(path, filepath.Join(t.TempDir(), "a b#%中", "copy.db"), "live.db", copySnapshotFile)
+	copyPath, err := snapshotDatabase(path, filepath.Join(t.TempDir(), "a b#%\u4e2d", "copy.db"), "live.db", copySnapshotFile)
 	if err != nil {
 		t.Fatal(err)
 	}

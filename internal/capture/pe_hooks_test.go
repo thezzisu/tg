@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiaotianxt/tg/internal/dict"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 func putRIPDisp(buf []byte, off int, instrRVA uint64, opcode [3]byte, targetRVA uint64) {
@@ -27,7 +27,7 @@ func TestFindWinX64HookResolvesDirectAndChainedUnwind(t *testing.T) {
 
 	rdataBytes := make([]byte, 0x200)
 	anchorOff := 0x40
-	copy(rdataBytes[anchorOff:], dict.CipherConfigAnchor)
+	copy(rdataBytes[anchorOff:], paths.CipherConfigAnchor)
 	anchorRVA := uint64(rdataBase + anchorOff)
 
 	// Unwind info at rdata+0x100: normal (Version=1, Flags=0).

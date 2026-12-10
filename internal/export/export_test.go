@@ -2,22 +2,6 @@ package export
 
 import "testing"
 
-func TestCSVField(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain":       "plain",
-		"a,b":         `"a,b"`,
-		`say "hi"`:    `"say ""hi"""`,
-		"line\nbreak": "\"line\nbreak\"",
-		"cr\rhere":    "\"cr\rhere\"",
-		"":            "",
-		"中文，全角逗号":     "中文，全角逗号",
-	} {
-		if got := csvField(in); got != want {
-			t.Errorf("csvField(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestFileSafeID(t *testing.T) {
 	for id, want := range map[string]bool{
 		"0123456789abcdef0123456789abcdef": true,
@@ -25,7 +9,7 @@ func TestFileSafeID(t *testing.T) {
 		".hidden":                          false,
 		"../x":                             false,
 		"https://cdn/x":                    false,
-		"中文":                               false,
+		"\u4e2d\u6587":                     false,
 		string(make([]byte, 129)):          false,
 	} {
 		if got := fileSafeID(id); got != want {

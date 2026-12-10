@@ -15,9 +15,8 @@ permissions:
   contents: read
 
 jobs:
-  # Formatting is platform-independent, so it runs once.
   lint:
-    name: gofmt
+    name: check
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -25,8 +24,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Format
-        run: test -z "$(gofmt -l cmd internal e2e)"
+      - name: Check formatting and module tidiness
+        run: |
+          test -z "$(gofmt -l skill.go cmd internal e2e)"
+          go mod tidy -diff
 
   test:
     name: test (${{ matrix.target }})
@@ -72,19 +73,19 @@ jobs:
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             ext=".exe"
           fi
-          mkdir -p target
-          go build -trimpath -o "target/tg${ext}" ./cmd/tg
-          TG_BIN="$PWD/target/tg${ext}" go test -count=1 ./...
+          mkdir -p bin
+          go build -trimpath -o "bin/tg${ext}" ./cmd/tg
+          TG_BIN="$PWD/bin/tg${ext}" go test -count=1 ./...
 
       - name: Verify binary
         shell: bash
         run: |
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            ./target/tg.exe --help >/dev/null
+            ./bin/tg.exe --help >/dev/null
           elif [[ "${{ runner.os }}" == "Linux" ]]; then
-            ./target/tg --help >/dev/null
-            ! ldd target/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
+            ./bin/tg --help >/dev/null
+            ! ldd bin/tg 2>/dev/null | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
           else
-            ./target/tg --help >/dev/null
-            ! otool -L target/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
+            ./bin/tg --help >/dev/null
+            ! otool -L bin/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
           fi

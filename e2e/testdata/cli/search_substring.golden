@@ -1,7 +1,8 @@
 exit: 0
-Search results for 'message': 4 matches
+Search results for 'message': 5 matches
 
-[1] 2024-06-02 11:30:00 | 爱丽丝: 最后一条 latest message
-[2] 2024-06-03 08:00:00 | Bob: bob message 01
-[3] 2024-06-03 08:00:30 | Bob: bob message 02
-[4] 2024-06-03 08:01:00 | Bob: bob message 03
+[1] 2024-06-02 10:00:00 | Ally: Day two message from shard one
+[2] 2024-06-02 11:30:00 | Ally: Final latest message
+[3] 2024-06-03 08:00:00 | Bob: bob message 01
+[4] 2024-06-03 08:00:30 | Bob: bob message 02
+[5] 2024-06-03 08:01:00 | Bob: bob message 03

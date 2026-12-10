@@ -1,13 +1,13 @@
 exit: 0
-Chat with: 爱丽丝 (tgid_alice)
+Chat with: Ally (wxid_alice)
 Showing latest 4 messages
 
 [2024-06-01]
-爱丽丝: line one
+Ally: line one
 line two	with tab
 [2024-06-02]
-爱丽丝: 第二天的消息 from shard one
-我: 收到 see you
-爱丽丝: 最后一条 latest message
+Ally: Day two message from shard one
+Me: Got it see you
+Ally: Final latest message
 
 --- End of messages ---

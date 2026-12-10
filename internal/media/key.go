@@ -12,10 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/logx"
-	"github.com/xiaotianxt/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/logx"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 // Keys decrypt V2 .dat media of one account.
@@ -40,7 +39,7 @@ func FindKeys(e env.Env, base string, samples []string) (Keys, error) {
 	if account == "" {
 		return Keys{}, fmt.Errorf("cannot determine clean account id from path: %s", base)
 	}
-	candidates := dict.KVCommCandidateDirsForAccount(e.UserHome, base)
+	candidates := paths.KVCommCandidateDirsForAccount(e.Home, base)
 	for _, dir := range candidates {
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
 			return SelectKeys(dir, account, samples)

@@ -5,10 +5,13 @@ package contacts
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
+	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
 )
 
 // DB is the contact database's path in the store.
@@ -268,54 +271,57 @@ func FriendUsernames(conn *sqlcipher.Conn) (map[string]bool, error) {
 // incomplete record is skipped.
 func parseRoomCards(data []byte) map[string]string {
 	names := map[string]string{}
-	pos := 0
-	for pos < len(data) {
-		tag, ok := varint(data, &pos)
-		if !ok {
+	for len(data) > 0 {
+		num, typ, n := protowire.ConsumeTag(data)
+		if n < 0 {
 			break
 		}
-		field, wire := tag>>3, byte(tag&7)
-		if field != 1 || wire != 2 {
-			if !skip(data, &pos, wire) {
+		data = data[n:]
+		if num == 1 && typ == protowire.BytesType {
+			member, m := protowire.ConsumeBytes(data)
+			if m < 0 {
 				break
+			}
+			data = data[m:]
+			if u, card, ok := parseRoomCard(member); ok {
+				names[u] = card
 			}
 			continue
 		}
-		member, ok := lenBytes(data, &pos)
-		if !ok {
+		m := protowire.ConsumeFieldValue(num, typ, data)
+		if m < 0 {
 			break
 		}
-		if u, card, ok := parseRoomCard(member); ok {
-			names[u] = card
-		}
+		data = data[m:]
 	}
 	return names
 }
 
 func parseRoomCard(data []byte) (username, card string, ok bool) {
-	pos := 0
-	for pos < len(data) {
-		tag, ok := varint(data, &pos)
-		if !ok {
+	for len(data) > 0 {
+		num, typ, n := protowire.ConsumeTag(data)
+		if n < 0 {
 			return "", "", false
 		}
-		field, wire := tag>>3, byte(tag&7)
-		switch {
-		case wire == 2 && (field == 1 || field == 2):
-			b, ok := lenBytes(data, &pos)
-			if !ok || !utf8Valid(b) {
+		data = data[n:]
+		if typ == protowire.BytesType && (num == 1 || num == 2) {
+			b, m := protowire.ConsumeBytes(data)
+			if m < 0 || !utf8.Valid(b) {
 				return "", "", false
 			}
-			if field == 1 {
+			data = data[m:]
+			if num == 1 {
 				username = string(b)
 			} else {
 				card = string(b)
 			}
-		default:
-			if !skip(data, &pos, wire) {
-				return "", "", false
-			}
+			continue
 		}
+		m := protowire.ConsumeFieldValue(num, typ, data)
+		if m < 0 {
+			return "", "", false
+		}
+		data = data[m:]
 	}
 	username, card = strings.TrimSpace(username), strings.TrimSpace(card)
 	if username == "" || card == "" {

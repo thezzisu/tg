@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"runtime"
 
-	"github.com/xiaotianxt/tg/internal/keys"
+	"github.com/thezzisu/tg/internal/keys"
 )
 
 type winCaptureRequest struct {

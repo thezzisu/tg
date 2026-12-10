@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/resolve"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/resolve"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
 )
 
 // MembersOptions selects a members report.
@@ -21,13 +21,9 @@ type MembersOptions struct {
 	// InactiveSince keeps only members with no recorded message at or after
 	// it, when set.
 	InactiveSince msgdb.Bound
-	// Since, when set, ignores messages before it, as if history started
-	// there: counts, last-spoke times and the history span cover only the
-	// window. Added for the MCP remote lookback.
-	Since msgdb.Bound
-	Mode  contacts.NameMode
-	Jobs  int
-	Loc   *time.Location
+	Mode          contacts.NameMode
+	Jobs          int
+	Loc           *time.Location
 }
 
 // MemberActivity is one current member and their recorded speech.
@@ -90,7 +86,7 @@ func ListMembers(st *store.Store, o MembersOptions) (MemberReport, error) {
 			done <- err
 		}()
 		var speechErr error
-		activity, speechErr = memberSpeech(st, ref.Username, o.Since, o.Jobs)
+		activity, speechErr = memberSpeech(st, ref.Username, o.Jobs)
 		if err := <-done; err != nil {
 			return MemberReport{}, err
 		}
@@ -120,7 +116,7 @@ func ListMembers(st *store.Store, o MembersOptions) (MemberReport, error) {
 		if group, err = finishMemberGroup(conn, ref.Username, o.Mode, book, roster); err != nil {
 			return MemberReport{}, err
 		}
-		if activity, err = memberSpeech(st, ref.Username, o.Since, o.Jobs); err != nil {
+		if activity, err = memberSpeech(st, ref.Username, o.Jobs); err != nil {
 			return MemberReport{}, err
 		}
 	}
@@ -205,7 +201,7 @@ func finishMemberGroup(conn *sqlcipher.Conn, room string, mode contacts.NameMode
 // memberSpeech aggregates each sender's first/last message time and count
 // across shards. A sender id missing from Name2Id fails the report rather
 // than producing a partial inactivity list.
-func memberSpeech(st *store.Store, room string, since msgdb.Bound, jobs int) (map[string]speech, error) {
+func memberSpeech(st *store.Store, room string, jobs int) (map[string]speech, error) {
 	table := msgdb.TableName(room)
 	per, err := msgdb.EachShard(st, jobs, func(label string, conn *sqlcipher.Conn) (map[string]speech, error) {
 		ok, err := conn.TableExists(table)
@@ -218,9 +214,6 @@ func memberSpeech(st *store.Store, room string, since msgdb.Bound, jobs int) (ma
 		}
 		bySender := map[int64]speech{}
 		err = msgdb.ScanSenders(conn, label, table, func(sender, ct int64) {
-			if since.Set && ct < since.At {
-				return
-			}
 			s, seen := bySender[sender]
 			if !seen {
 				s = speech{first: ct, last: ct}

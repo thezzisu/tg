@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/query"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/query"
 )
 
 // queryFlags are the parsed `tg query` flags.

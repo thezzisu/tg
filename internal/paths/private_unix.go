@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strconv"
 )
 
 func createPrivateDir(path string) error {
@@ -41,13 +40,4 @@ func CheckPrivateAccess(path string, info fs.FileInfo, max fs.FileMode) error {
 		return fmt.Errorf("%s has mode %o; expected at most %o", path, mode, max)
 	}
 	return nil
-}
-
-func RestoreInvokingUserOwnership(path string) error {
-	uid, uidErr := strconv.Atoi(os.Getenv("SUDO_UID"))
-	gid, gidErr := strconv.Atoi(os.Getenv("SUDO_GID"))
-	if uidErr != nil || gidErr != nil {
-		return nil
-	}
-	return os.Chown(path, uid, gid)
 }

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/xiaotianxt/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/paths"
 	"golang.org/x/sys/unix"
 )
 

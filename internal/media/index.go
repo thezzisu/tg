@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/xiaotianxt/tg/internal/par"
+	"github.com/thezzisu/tg/internal/par"
 )
 
 // Category is a kind of cached media the export index covers.

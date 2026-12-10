@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/msgdb"
-	"github.com/xiaotianxt/tg/internal/par"
-	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"github.com/xiaotianxt/tg/internal/store"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/par"
+	"github.com/thezzisu/tg/internal/sqlcipher"
+	"github.com/thezzisu/tg/internal/store"
 )
 
 // FTSDB is the upstream full-text index's path in the store.
@@ -20,7 +20,7 @@ const FTSDB = "message/message_fts.db"
 // SearchOptions selects a global search.
 type SearchOptions struct {
 	Query string
-	// Limit caps hits when Limited (the CLI always does; MCP may not).
+	// Limit caps hits when Limited.
 	Limit   int
 	Limited bool
 	// Since is inclusive.

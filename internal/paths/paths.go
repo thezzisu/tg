@@ -1,47 +1,47 @@
-// Package paths locates tg's state directory, the client's database
-// directory, and external tools.
+// Package paths locates tg's state database and the desktop client's
+// database and media directories.
 package paths
 
 import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
-
-	"github.com/xiaotianxt/tg/internal/dict"
 )
 
-// StateDir is $TG_HOME, else ~/.tg.
-func StateDir() string {
-	if v := os.Getenv("TG_HOME"); v != "" {
-		return v
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".tg")
-	}
-	return ".tg"
+// StateDBPath resolves $TG_STATE_DB, else $XDG_DATA_HOME/tg/state.db
+// (~/.local/share/tg/state.db) on Unix and %LOCALAPPDATA%\tg\state.db on Windows.
+func StateDBPath() string {
+	home, _ := os.UserHomeDir()
+	return StateDBPathFor(home, os.Getenv)
 }
 
-// KeysPath is the default all_keys.json location.
-func KeysPath() string { return filepath.Join(StateDir(), "all_keys.json") }
-
-// KeyMaterialPath is the default cached account key material location.
-func KeyMaterialPath() string { return filepath.Join(StateDir(), "key_material.bin") }
+// StateDBPathFor resolves the state database path against an explicit home and getenv.
+func StateDBPathFor(home string, getenv func(string) string) string {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	if v := strings.TrimSpace(getenv("TG_STATE_DB")); v != "" {
+		return v
+	}
+	return filepath.Join(localAppDataDir(home, getenv), "tg", "state.db")
+}
 
 // KeyRecoveryCommand is the shell command that rebuilds keys. It pins --db-dir
 // only when one was given explicitly; an auto-detected directory is left off so
-// the rebuild scans every local account (the signed-in one may differ from the
-// one that failed), which matters on multi-account machines.
-func KeyRecoveryCommand(dbDir, keysPath string) string {
+// the rebuild scans every local account.
+func KeyRecoveryCommand(dbDir, stateDB string) string {
 	cmd := "tg keys"
 	if dbDir != "" {
 		cmd += " --db-dir " + shellQuote(dbDir)
 	}
-	return cmd + " --output " + shellQuote(keysPath)
+	if stateDB != "" {
+		cmd += " --state-db " + shellQuote(stateDB)
+	}
+	return cmd
 }
 
 func shellQuote(s string) string {
@@ -52,7 +52,7 @@ func shellQuote(s string) string {
 }
 
 // FindDBStorageDir returns the db_storage directory of the most recently
-// active account, or "" when none exists. It is FindDBStorageDirs(home)[0].
+// active account, or "" when none exists.
 func FindDBStorageDir(home string) string {
 	dirs := FindDBStorageDirs(home)
 	if len(dirs) == 0 {
@@ -62,11 +62,7 @@ func FindDBStorageDir(home string) string {
 }
 
 // FindDBStorageDirs returns every db_storage directory under the client's
-// account directories, most recently active first. Activity is ranked by the
-// mtime of each account's session database, so the account currently signed
-// into sorts ahead of dormant ones. On Windows the same activity ordering uses
-// the session database's last-write time; ties and unreadable files preserve
-// discovery order.
+// account directories, most recently active first.
 func FindDBStorageDirs(home string) []string {
 	var dirs []string
 	seen := map[string]bool{}
@@ -81,7 +77,7 @@ func FindDBStorageDirs(home string) []string {
 		seen[key] = true
 		dirs = append(dirs, p)
 	}
-	for _, root := range dict.AccountFilesCandidateDirs(home) {
+	for _, root := range AccountFilesCandidateDirs(home) {
 		for _, account := range subdirs(root) {
 			add(filepath.Join(account, "db_storage"))
 			for _, child := range subdirs(account) {
@@ -89,10 +85,8 @@ func FindDBStorageDirs(home string) []string {
 			}
 		}
 	}
-	// The application-support layout is only a fallback for installs that keep
-	// no account-files directory, matching the original single-result search.
 	if len(dirs) == 0 {
-		for _, version := range subdirs(dict.AppSupportDir(home)) {
+		for _, version := range subdirs(AppSupportDir(home)) {
 			for _, account := range subdirs(version) {
 				add(filepath.Join(account, "db_storage"))
 			}
@@ -113,9 +107,6 @@ func FindDBStorageDirs(home string) []string {
 	return dirs
 }
 
-// storageActivity is the Unix mtime of the account's session database, or 0
-// when it cannot be read. It only orders candidates; the matching account is
-// decided by key validation, never by this heuristic.
 func storageActivity(dbStorage string) int64 {
 	st, err := os.Stat(filepath.Join(dbStorage, "session", "session.db"))
 	if err != nil {
@@ -145,11 +136,11 @@ func isDir(p string) bool {
 }
 
 // AccountID returns the account username encoded in an account directory
-// name (`<prefix><id>_<random>` or `gh_...`), or "" when it carries none.
+// name (`wxid_<id>_<random>` or `gh_...`), or "" when it carries none.
 func AccountID(dir string) string {
 	name := filepath.Base(dir)
 	hasPrefix := func(s string) bool {
-		return strings.HasPrefix(s, dict.AccountIDPrefix) || strings.HasPrefix(s, "gh_")
+		return strings.HasPrefix(s, AccountIDPrefix) || strings.HasPrefix(s, "gh_")
 	}
 	if !hasPrefix(name) {
 		return ""
@@ -160,56 +151,9 @@ func AccountID(dir string) string {
 	return name
 }
 
-var homebrewBinDirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin"}
-
-// FindTool finds an external tool such as ffmpeg. Services started by
-// launchd or systemd get a minimal PATH without the Homebrew prefix, so after
-// PATH this checks the prefix tg was installed into, then default prefixes.
-func FindTool(name string) string {
-	if runtime.GOOS == "windows" {
-		p, err := exec.LookPath(name)
-		if err == nil {
-			return p
-		}
-		return ""
-	}
-	dirs := filepath.SplitList(os.Getenv("PATH"))
-	if own := ownHomebrewBinDir(); own != "" {
-		dirs = append(dirs, own)
-	}
-	dirs = append(dirs, homebrewBinDirs...)
-	for _, d := range dirs {
-		p := filepath.Join(d, name)
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			return p
-		}
-	}
-	return ""
-}
-
-// ownHomebrewBinDir is <prefix>/bin when tg runs from
-// <prefix>/Cellar/tg/<version>/bin/tg.
-func ownHomebrewBinDir() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return ""
-	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		return ""
-	}
-	for dir := filepath.Dir(exe); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == "Cellar" {
-			return filepath.Join(filepath.Dir(dir), "bin")
-		}
-	}
-	return ""
-}
-
-// EnsurePrivateDir creates path and missing parents with mode 0700, leaving
-// existing parents untouched. An existing path is accepted when it is, or is a
-// symlink to, a directory (e.g. /tmp -> /private/tmp); an existing non-directory
-// is an error. Under sudo the created directories are handed back to the
-// invoking user.
+// EnsurePrivateDir creates path and missing parents with mode 0700 (or private
+// Windows ACL), leaving existing parents untouched. An existing path is
+// accepted when it is, or is a symlink to, a directory.
 func EnsurePrivateDir(path string) error {
 	if path == "" {
 		return nil
@@ -217,12 +161,8 @@ func EnsurePrivateDir(path string) error {
 	err := createPrivateDir(path)
 	switch {
 	case err == nil:
-		return RestoreInvokingUserOwnership(path)
+		return nil
 	case errors.Is(err, fs.ErrExist):
-		// Mkdir found an existing entry. Accept it when it is, or points at, a
-		// directory. os.Stat follows symlinks, so a symlinked path such as
-		// /tmp -> /private/tmp is treated as the directory it resolves to
-		// instead of being rejected as a non-directory.
 		if st, serr := os.Stat(path); serr == nil && st.IsDir() {
 			return nil
 		}
@@ -240,6 +180,3 @@ func EnsurePrivateDir(path string) error {
 		return err
 	}
 }
-
-// RestoreInvokingUserOwnership chowns path to SUDO_UID/SUDO_GID when tg runs
-// under sudo, so files it creates stay readable by the user.

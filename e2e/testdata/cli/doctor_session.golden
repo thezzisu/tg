@@ -13,7 +13,7 @@ direct source: OK
 session db: OK
 message FTS: OK
 
-session query: 爱丽丝
-resolved session: 爱丽丝 (tgid_alice)
-message table: Msg_def6ad7f86e694aa6f675843a4063cc2
+session query: Ally
+resolved session: Ally (wxid_alice)
+message table: Msg_29a6db07e8bbdb53f5d54cc3c309f3f1
 message rows: 19 across 2 database(s)

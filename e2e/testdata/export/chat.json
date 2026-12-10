@@ -2,153 +2,153 @@
   {
     "time": "2024-06-01 09:00:00",
     "timestamp": 1717232400,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 1,
-    "type_name": "文本",
-    "content": "早上好，今天吃饭了吗？"
+    "type_name": "Text",
+    "content": "Good morning, want to grab lunch today?"
   },
   {
     "time": "2024-06-01 09:00:30",
     "timestamp": 1717232430,
     "sender": "<OWNER_ROW>",
     "type": 1,
-    "type_name": "文本",
-    "content": "还没有，一起去吃饭吧"
+    "type_name": "Text",
+    "content": "Not yet, let's grab lunch together"
   },
   {
     "time": "2024-06-01 09:01:10",
     "timestamp": 1717232470,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 3,
-    "type_name": "图片",
+    "type_name": "Image",
     "content": "[img:0123456789abcdef0123456789abcdef]"
   },
   {
     "time": "2024-06-01 09:05:00",
     "timestamp": 1717232700,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 34,
-    "type_name": "语音",
-    "content": "[语音] 这是语音转文字"
+    "type_name": "Voice",
+    "content": "[voice] This is voice to text"
   },
   {
     "time": "2024-06-01 09:06:00",
     "timestamp": 1717232760,
     "sender": "<OWNER_ROW>",
     "type": 25769803825,
-    "type_name": "链接/文件/小程序",
-    "content": "[文件] report.pdf (2KB)"
+    "type_name": "Link/File/App",
+    "content": "[file] report.pdf (2KB)"
   },
   {
     "time": "2024-06-01 09:10:00",
     "timestamp": 1717233000,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 49,
-    "type_name": "链接/文件/小程序",
-    "content": "[链接] Rust 2024 edition - release notes \n  https://example.com/rust-2024"
+    "type_name": "Link/File/App",
+    "content": "[link] Rust 2024 edition - release notes \n  https://example.com/rust-2024"
   },
   {
     "time": "2024-06-01 09:12:00",
     "timestamp": 1717233120,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 48,
-    "type_name": "位置",
-    "content": "[位置] 外滩"
+    "type_name": "Location",
+    "content": "[location] The Bund"
   },
   {
     "time": "2024-06-01 09:15:00",
     "timestamp": 1717233300,
     "sender": "<OWNER_ROW>",
     "type": 244813135921,
-    "type_name": "链接/文件/小程序",
-    "content": "> 爱丽丝: 早上好，今天吃饭了吗？\n 好的，明天见"
+    "type_name": "Link/File/App",
+    "content": "> Ally: Good morning, want to grab lunch today?\n Sounds good, see you tomorrow"
   },
   {
     "time": "2024-06-01 09:20:00",
     "timestamp": 1717233600,
-    "sender": "系统",
+    "sender": "System",
     "type": 10000,
-    "type_name": "系统提示",
-    "content": "你已添加了Alice Zhang，现在可以开始聊天了。"
+    "type_name": "System",
+    "content": "You added Alice Zhang; start chatting."
   },
   {
     "time": "2024-06-01 09:21:00",
     "timestamp": 1717233660,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 47,
-    "type_name": "表情",
+    "type_name": "Sticker",
     "content": "[sticker:aabbccddeeff00112233445566778899]"
   },
   {
     "time": "2024-06-01 09:30:00",
     "timestamp": 1717234200,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 1,
-    "type_name": "文本",
-    "content": "这条消息是压缩存储的 compressed zstd"
+    "type_name": "Text",
+    "content": "This message is stored compressed zstd"
   },
   {
     "time": "2024-06-01 09:31:00",
     "timestamp": 1717234260,
     "sender": "<OWNER_ROW>",
     "type": 1,
-    "type_name": "文本",
+    "type_name": "Text",
     "content": "zlib compressed reply"
   },
   {
     "time": "2024-06-01 09:40:00",
     "timestamp": 1717234800,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 81604378673,
-    "type_name": "链接/文件/小程序",
-    "content": "[聊天记录] 群聊的聊天记录 (2条)\n        [2024-05-30 10:00]\n        Bob: hi there\n        [2024-05-30 10:01]\n        Carol: hello back"
+    "type_name": "Link/File/App",
+    "content": "[chat history] Group Chat History (2 items)\n        [2024-05-30 10:00]\n        Bob: hi there\n        [2024-05-30 10:01]\n        Carol: hello back"
   },
   {
     "time": "2024-06-01 09:45:00",
     "timestamp": 1717235100,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 43,
-    "type_name": "视频",
-    "content": "[视频 320x240 aaaabbbbccccddddeeeeffff00001111]"
+    "type_name": "Video",
+    "content": "[video 320x240 aaaabbbbccccddddeeeeffff00001111]"
   },
   {
     "time": "2024-06-01 09:50:00",
     "timestamp": 1717235400,
-    "sender": "系统",
+    "sender": "System",
     "type": 10002,
-    "type_name": "撤回消息",
-    "content": "[撤回] \"Alice Zhang\" 撤回了一条消息"
+    "type_name": "Recalled",
+    "content": "[recalled] \"Alice Zhang\" recalled a message"
   },
   {
     "time": "2024-06-01 09:55:00",
     "timestamp": 1717235700,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 1,
-    "type_name": "文本",
+    "type_name": "Text",
     "content": "line one\nline two\twith tab"
   },
   {
     "time": "2024-06-02 10:00:00",
     "timestamp": 1717322400,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 1,
-    "type_name": "文本",
-    "content": "第二天的消息 from shard one"
+    "type_name": "Text",
+    "content": "Day two message from shard one"
   },
   {
     "time": "2024-06-02 10:00:20",
     "timestamp": 1717322420,
     "sender": "<OWNER_ROW>",
     "type": 1,
-    "type_name": "文本",
-    "content": "收到 see you"
+    "type_name": "Text",
+    "content": "Got it see you"
   },
   {
     "time": "2024-06-02 11:30:00",
     "timestamp": 1717327800,
-    "sender": "爱丽丝",
+    "sender": "Ally",
     "type": 1,
-    "type_name": "文本",
-    "content": "最后一条 latest message"
+    "type_name": "Text",
+    "content": "Final latest message"
   }
 ]

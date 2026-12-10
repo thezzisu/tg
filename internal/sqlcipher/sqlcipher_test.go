@@ -16,8 +16,8 @@ func TestEncryptedRoundTripAndTokenizerAlias(t *testing.T) {
 	if err := w.RegisterCompatibleTokenizer(); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.Exec(`CREATE VIRTUAL TABLE f USING fts5(tokenize = 'MMFtsTokenizer disable_pinyin', acontent);
-		INSERT INTO f VALUES ('今天 吃饭 hello world');`); err != nil {
+	if err := w.Exec("CREATE VIRTUAL TABLE f USING fts5(tokenize = 'MMFtsTokenizer disable_pinyin', acontent);\n" +
+		"INSERT INTO f VALUES ('\u4eca\u5929 \u5403\u996d hello world');"); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
@@ -31,7 +31,7 @@ func TestEncryptedRoundTripAndTokenizerAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got string
-	ok, err := r.QueryRow("SELECT acontent FROM f WHERE f MATCH ?1", []any{"吃饭"}, func(s *Stmt) error {
+	ok, err := r.QueryRow("SELECT acontent FROM f WHERE f MATCH ?1", []any{"\u5403\u996d"}, func(s *Stmt) error {
 		got = s.ColumnText(0)
 		return nil
 	})

@@ -1,8 +1,6 @@
-// Package doctor builds the step-by-step setup diagnosis `tg doctor` prints
-// and the MCP diagnose tool returns: the desktop process, external tools,
-// the key file, the source directory, opening the key databases, and an
-// optional chat probe. Every step reports its outcome instead of stopping,
-// so one report shows everything that is wrong.
+// Package doctor builds the step-by-step setup diagnosis `tg doctor` prints:
+// the desktop process, media decoders, the state database, the source
+// directory, opening the key databases, and an optional chat probe.
 package doctor
 
 import (
@@ -10,26 +8,23 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/history"
-	"github.com/xiaotianxt/tg/internal/keys"
-	"github.com/xiaotianxt/tg/internal/media"
-	"github.com/xiaotianxt/tg/internal/paths"
-	"github.com/xiaotianxt/tg/internal/render"
-	"github.com/xiaotianxt/tg/internal/resolve"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/voice"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/history"
+	"github.com/thezzisu/tg/internal/keys"
+	"github.com/thezzisu/tg/internal/media"
+	"github.com/thezzisu/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/render"
+	"github.com/thezzisu/tg/internal/resolve"
+	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/internal/voice"
 )
 
 // Options selects what to diagnose.
 type Options struct {
-	// Session is a chat to probe; "" for none.
-	Session string
-	// DBDir is the requested source directory; "" auto-detects under Home.
-	DBDir    string
-	KeysPath string
-	Jobs     int
+	Session     string
+	DBDir       string
+	StateDBPath string
+	Jobs        int
 }
 
 // Run diagnoses the setup. It never fails: each problem is a check line.
@@ -40,18 +35,21 @@ func Run(e env.Env, o Options) render.DoctorReport {
 	r.tool("ffmpeg", ffmpeg, err)
 	decoder, err := voice.ResolveDecoder(e)
 	r.tool("voice decoder", decoder.Label(), err)
-	ks, ksErr := keys.LoadKeyStore(o.KeysPath)
-	root := selectSource(e, o.DBDir, ks)
-	var kf keys.KeyFile
-	if ks != nil && root != "" {
-		kf, _ = ks.Resolve(root)
+	state, stateErr := keys.LoadState(o.StateDBPath)
+	if state != nil {
+		defer state.Wipe()
 	}
-	r.keys(o.KeysPath, ks, ksErr)
-	root = r.source(o.DBDir, root, kf)
+	root := selectSource(e, o.DBDir, state)
+	var km keys.KeyMap
+	if state != nil && root != "" {
+		km, _ = state.Resolve(root)
+	}
+	r.keys(o.StateDBPath, state, stateErr)
+	root = r.source(o.DBDir, root, km)
 
 	var st *store.Store
 	if root != "" {
-		st = r.direct(root, o.KeysPath)
+		st = r.direct(root, o.StateDBPath)
 	}
 	if st != nil {
 		defer st.Close()
@@ -80,21 +78,19 @@ func (r *report) status(label string, s render.CheckStatus, detail string) {
 func (r *report) fact(label, detail string) { r.status(label, render.NoStatus, detail) }
 
 func (r *report) process() {
-	label := dict.AppDisplayName + " process"
-	pid, err := findClientPID(dict.DesktopAppProcess())
+	const label = "desktop client process"
+	pid, err := findClientPID(paths.DesktopAppProcess())
 	if err != nil {
 		r.status(label, render.StatusMissing, err.Error())
 		return
 	}
 	if pid == 0 {
-		r.status(label, render.StatusMissing, dict.AppDisplayName+" is not running.")
+		r.status(label, render.StatusMissing, "Desktop client is not running.")
 		return
 	}
 	r.status(label, render.StatusOK, fmt.Sprintf("pid %d", pid))
 }
 
-// tool reports an external tool through the same lookup media conversion
-// uses, so a service's PATH problem shows up before a conversion fails.
 func (r *report) tool(label, path string, err error) {
 	if err != nil {
 		r.status(label, render.StatusMissing, err.Error())
@@ -103,25 +99,16 @@ func (r *report) tool(label, path string, err error) {
 	r.status(label, render.StatusOK, path)
 }
 
-// keys reports the keys line for the whole file: how many usable keys it holds
-// across every account. Per-account coverage is a separate source check.
-func (r *report) keys(path string, ks *keys.KeyStore, loadErr error) {
+func (r *report) keys(path string, state *keys.State, loadErr error) {
 	switch {
 	case loadErr != nil:
 		r.status("keys", render.StatusError, loadErr.Error())
 		return
-	case ks == nil:
+	case state == nil:
 		r.status("keys", render.StatusMissing, path)
 		return
 	}
-	usable := 0
-	for _, kf := range ks.KeyFiles() {
-		for rel := range kf {
-			if hasUsableKey(kf, rel) {
-				usable++
-			}
-		}
-	}
+	usable := state.TotalKeys()
 	if usable == 0 {
 		r.status("keys", render.StatusError, fmt.Sprintf("0 usable keys in %s", path))
 	} else {
@@ -129,10 +116,7 @@ func (r *report) keys(path string, ks *keys.KeyStore, loadErr error) {
 	}
 }
 
-// selectSource resolves which db_storage to diagnose: an explicit --db-dir when
-// it exists, otherwise the auto-detected account whose keys the store holds
-// (falling back to the most recently active). It emits no status; source does.
-func selectSource(e env.Env, dbDir string, ks *keys.KeyStore) string {
+func selectSource(e env.Env, dbDir string, state *keys.State) string {
 	if dbDir != "" {
 		if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
 			return dbDir
@@ -146,9 +130,9 @@ func selectSource(e env.Env, dbDir string, ks *keys.KeyStore) string {
 	if len(candidates) == 0 {
 		return ""
 	}
-	if len(candidates) > 1 && ks != nil {
+	if len(candidates) > 1 && state != nil {
 		for _, cand := range candidates {
-			if _, ok := ks.Resolve(cand); ok {
+			if _, ok := state.Resolve(cand); ok {
 				return cand
 			}
 		}
@@ -156,10 +140,7 @@ func selectSource(e env.Env, dbDir string, ks *keys.KeyStore) string {
 	return candidates[0]
 }
 
-// source reports the source directory and its message shards, returning the
-// directory or "" when there is none. requested is the raw --db-dir (for the
-// missing-path message); root is the resolved directory from selectSource.
-func (r *report) source(requested, root string, kf keys.KeyFile) string {
+func (r *report) source(requested, root string, km keys.KeyMap) string {
 	if root == "" {
 		if requested != "" {
 			r.status("source db dir", render.StatusMissing, requested)
@@ -168,17 +149,15 @@ func (r *report) source(requested, root string, kf keys.KeyFile) string {
 		}
 		return ""
 	}
-	haveKeys := kf != nil
+	haveKeys := km != nil
 	r.status("source db dir", render.StatusOK, root)
 
-	files, err := store.CollectSourceDatabases(root)
+	files, err := keys.CollectSourceDatabases(root)
 	if err != nil {
 		r.status("source catalog", render.StatusError, err.Error())
 		return root
 	}
-	// shards are every database a message read may open: chat shards and
-	// official-account shards.
-	var shards []store.SourceDatabase
+	var shards []keys.SourceDatabase
 	chat, official := 0, 0
 	for _, f := range files {
 		if _, ok := store.ChatShard.Number(f.RelPath); ok {
@@ -195,7 +174,7 @@ func (r *report) source(requested, root string, kf keys.KeyFile) string {
 	if haveKeys {
 		covered := 0
 		for _, f := range shards {
-			if hasUsableKey(kf, f.RelPath) {
+			if _, ok := km[f.RelPath]; ok {
 				covered++
 			}
 		}
@@ -212,10 +191,8 @@ func (r *report) source(requested, root string, kf keys.KeyFile) string {
 	return root
 }
 
-// direct opens the source store and the databases every command needs. The
-// caller closes the returned store.
-func (r *report) direct(root, keysPath string) *store.Store {
-	st, err := store.Discover(root, keysPath)
+func (r *report) direct(root, stateDBPath string) *store.Store {
+	st, err := store.Discover(root, stateDBPath)
 	if err != nil {
 		r.status("direct source", render.StatusError, err.Error())
 		return nil
@@ -238,19 +215,4 @@ func (r *report) database(st *store.Store, rel, label string) {
 	}
 	conn.Close()
 	r.status(label, render.StatusOK, "")
-}
-
-// hasUsableKey reports whether rel has a 64-hex-digit enc_key.
-func hasUsableKey(kf keys.KeyFile, rel string) bool {
-	key := kf[rel]["enc_key"]
-	if len(key) != 64 {
-		return false
-	}
-	for i := 0; i < len(key); i++ {
-		c := key[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-			return false
-		}
-	}
-	return true
 }

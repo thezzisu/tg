@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	"github.com/xiaotianxt/tg/internal/strsearch"
 )
 
 func trimSpace(s string) string { return strings.TrimSpace(s) }
@@ -41,12 +39,12 @@ func ImageTag(id string) string {
 	return "[img]"
 }
 
-// StickerTag renders `[sticker:<id>]`, or `[表情]` when id is blank.
+// StickerTag renders `[sticker:<id>]`, or `[sticker]` when id is blank.
 func StickerTag(id string) string {
 	if id = trimSpace(id); id != "" {
 		return "[sticker:" + id + "]"
 	}
-	return "[表情]"
+	return "[sticker]"
 }
 
 func firstNonBlank(values ...string) string {
@@ -110,11 +108,11 @@ type VideoInfo struct {
 	RawVideoLength uint64
 }
 
-// Display renders `[视频 M′SS″ WxH]`, omitting unknown parts.
+// Display renders `[video MmSSs WxH]`, omitting unknown parts.
 func (v VideoInfo) Display() string {
-	out := "[视频"
+	out := "[video"
 	if v.PlayLength > 0 {
-		out += fmt.Sprintf(" %d′%02d″", v.PlayLength/60, v.PlayLength%60)
+		out += fmt.Sprintf(" %dm%02ds", v.PlayLength/60, v.PlayLength%60)
 	}
 	if v.ThumbWidth > 0 && v.ThumbHeight > 0 {
 		out += fmt.Sprintf(" %dx%d", v.ThumbWidth, v.ThumbHeight)
@@ -168,8 +166,8 @@ func (s StickerInfo) Identifier() string {
 	return firstNonBlank(s.MD5, s.ExternMD5, s.CDNURL, s.ExternURL, s.URL, s.ThumbURL, s.EncryptURL)
 }
 
-// Display is the sticker tag, or `[表情 <pack>]` (with ` (含图)` when the
-// XML embeds image bytes) when there is no identifier.
+// Display is the sticker tag, or `[sticker <pack>]` (with ` (embedded)` when
+// the XML embeds image bytes) when there is no identifier.
 func (s StickerInfo) Display() string {
 	if id := s.Identifier(); id != "" {
 		return StickerTag(id)
@@ -184,9 +182,9 @@ func (s StickerInfo) Display() string {
 		}
 	}
 	if s.HasEmojiBuf {
-		return "[表情" + name + " (含图)]"
+		return "[sticker" + name + " (embedded)]"
 	}
-	return "[表情" + name + "]"
+	return "[sticker" + name + "]"
 }
 
 // ParseStickerInfo reads sticker attributes from xml.
@@ -212,7 +210,7 @@ func ParseStickerInfo(xml string) StickerInfo {
 	if v, ok := attrUint(xml, "height", 32); ok {
 		info.Height = uint32(v)
 	}
-	info.HasEmojiBuf = strsearch.Contains(xml, "<emojibuf>")
+	info.HasEmojiBuf = strings.Contains(xml, "<emojibuf>")
 	return info
 }
 
@@ -221,10 +219,10 @@ type LinkInfo struct {
 	Title, Description, URL string
 }
 
-// Display renders `[链接] title - desc`, plus the URL on its own line when
+// Display renders `[link] title - desc`, plus the URL on its own line when
 // it is shorter than 120 bytes.
 func (l LinkInfo) Display() string {
-	parts := []string{"[链接]"}
+	parts := []string{"[link]"}
 	if l.Title != "" {
 		parts = append(parts, l.Title)
 	}
@@ -239,7 +237,7 @@ func (l LinkInfo) Display() string {
 
 // ParseLinkInfo reads a subtype-5 app message; false for other subtypes.
 func ParseLinkInfo(xml string) (LinkInfo, bool) {
-	if !strsearch.Contains(xml, "<type>5</type>") {
+	if !strings.Contains(xml, "<type>5</type>") {
 		return LinkInfo{}, false
 	}
 	var l LinkInfo
@@ -254,14 +252,14 @@ type MiniProgramInfo struct {
 	Title, AppName, PagePath string
 }
 
-// Display renders `[小程序] title - app`, plus a path line when it is
+// Display renders `[mini program] title - app`, plus a path line when it is
 // shorter than 80 bytes.
 func (m MiniProgramInfo) Display() string {
 	title := m.Title
 	if title == "" {
-		title = "小程序"
+		title = "mini program"
 	}
-	out := "[小程序] " + title
+	out := "[mini program] " + title
 	if m.AppName != "" {
 		out += " - " + m.AppName
 	}
@@ -273,7 +271,7 @@ func (m MiniProgramInfo) Display() string {
 
 // ParseMiniProgramInfo reads a subtype-33 app message; false otherwise.
 func ParseMiniProgramInfo(xml string) (MiniProgramInfo, bool) {
-	if !strsearch.Contains(xml, "<type>33</type>") {
+	if !strings.Contains(xml, "<type>33</type>") {
 		return MiniProgramInfo{}, false
 	}
 	var m MiniProgramInfo
@@ -290,22 +288,22 @@ type FileInfo struct {
 	FileExt  string
 }
 
-// Display renders `[文件] name (size)`. The name falls back to fallback,
-// then to `未知文件[.ext]`.
+// Display renders `[file] name (size)`. The name falls back to fallback,
+// then to `unknown_file[.ext]`.
 func (f FileInfo) Display(fallback string) string {
 	name := firstNonBlank(f.Title, fallback)
 	if name == "" {
 		ext := strings.TrimLeft(trimSpace(f.FileExt), ".")
 		if ext == "" {
-			name = "未知文件"
+			name = "unknown_file"
 		} else {
-			name = "未知文件." + ext
+			name = "unknown_file." + ext
 		}
 	}
 	if size := FormatFileSize(f.TotalLen); size != "" {
-		return "[文件] " + name + " (" + size + ")"
+		return "[file] " + name + " (" + size + ")"
 	}
-	return "[文件] " + name
+	return "[file] " + name
 }
 
 // ParseFileInfo reads a subtype 6/62 app message; false for pats and other
@@ -314,7 +312,7 @@ func ParseFileInfo(xml string) (FileInfo, bool) {
 	if IsPatAppMessage(xml) {
 		return FileInfo{}, false
 	}
-	if !strsearch.Contains(xml, "<type>6</type>") && !strsearch.Contains(xml, "<type>62</type>") {
+	if !strings.Contains(xml, "<type>6</type>") && !strings.Contains(xml, "<type>62</type>") {
 		return FileInfo{}, false
 	}
 	var f FileInfo
@@ -341,7 +339,7 @@ func (s ShortVideoFeedInfo) IsVideo() bool {
 // ParseShortVideoFeedInfo reads a subtype-51 message with a `finderFeed`;
 // false otherwise.
 func ParseShortVideoFeedInfo(xml string) (ShortVideoFeedInfo, bool) {
-	if !strsearch.Contains(xml, "<type>51</type>") {
+	if !strings.Contains(xml, "<type>51</type>") {
 		return ShortVideoFeedInfo{}, false
 	}
 	feed, ok := ExtractXMLTag(xml, "finderFeed")
@@ -384,7 +382,8 @@ func shortVideoTitle(xml, feed, media string) string {
 }
 
 func isUpgradeTitle(v string) bool {
-	return strsearch.Contains(v, "不支持展示该内容") || strsearch.Contains(v, "升级至最新版本")
+	return strings.Contains(v, "\u4e0d\u652f\u6301\u5c55\u793a\u8be5\u5185\u5bb9") ||
+		strings.Contains(v, "\u5347\u7ea7\u81f3\u6700\u65b0\u7248\u672c")
 }
 
 // IsShortVideoAppMessage reports a subtype-51 feed message that is a video.
@@ -393,8 +392,8 @@ func IsShortVideoAppMessage(xml string) bool {
 	return ok && info.IsVideo()
 }
 
-// IsPatAppMessage reports a pat ("拍一拍") app message.
-func IsPatAppMessage(xml string) bool { return strsearch.Contains(xml, "<patinfo") }
+// IsPatAppMessage reports a pat interaction app message.
+func IsPatAppMessage(xml string) bool { return strings.Contains(xml, "<patinfo") }
 
 // LocalTypeLow32 is the message type stored in local_type's low 32 bits.
 func LocalTypeLow32(localType int64) int64 { return int64(uint64(localType) & 0xffff_ffff) }

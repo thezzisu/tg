@@ -8,23 +8,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/paths"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 // FindBase returns the account directory that holds the media cache: the
 // first account directory with `Message/MessageTemp` (3.x) or `msg` (4.x).
 // It reports false when none exists.
 func FindBase(e env.Env) (string, bool) {
-	for _, dbStorage := range paths.FindDBStorageDirs(e.UserHome) {
+	for _, dbStorage := range paths.FindDBStorageDirs(e.Home) {
 		for account, depth := filepath.Dir(dbStorage), 0; depth < 2; account, depth = filepath.Dir(account), depth+1 {
 			if paths.AccountID(account) != "" && hasMediaStorage(account) {
 				return account, true
 			}
 		}
 	}
-	for _, root := range dict.AccountFilesCandidateDirs(e.UserHome) {
+	for _, root := range paths.AccountFilesCandidateDirs(e.Home) {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			continue
@@ -132,7 +131,7 @@ type CachedExport struct {
 
 // ExportCached exports src into dir as `<stem>.<ext>`. V2 files are
 // decrypted with keys (nil when they could not be derived) and named by
-// their content; TGGF content is returned as NeedsJPEG so callers can batch
+// their content; WXGF content is returned as NeedsJPEG so callers can batch
 // conversions. Other files are copied (see copyPlain for their extension).
 func ExportCached(src, dir, stem string, keys *Keys) (CachedExport, error) {
 	v2, err := FileIsV2(src)
@@ -157,8 +156,8 @@ func ExportCached(src, dir, stem string, keys *Keys) (CachedExport, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return CachedExport{}, fmt.Errorf("create dir %s: %w", dir, err)
 	}
-	if dec.Format.Kind == TGGF {
-		hevc, err := TGGFPartition(dec.Data)
+	if dec.Format.Kind == WXGF {
+		hevc, err := WXGFPartition(dec.Data)
 		if err != nil {
 			return CachedExport{}, err
 		}

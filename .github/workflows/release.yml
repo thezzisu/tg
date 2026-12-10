@@ -3,159 +3,64 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release (e.g. v0.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-macos:
-    name: build (darwin-arm64)
-    runs-on: macos-latest
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Verify runner architecture
-        run: test "$(uname -m)" = arm64
-
-      - name: Build
-        env:
-          CGO_ENABLED: 0
-        run: |
-          mkdir -p target
-          go build -trimpath -ldflags=-s -o target/tg ./cmd/tg
-
-      - name: Verify binary
-        run: |
-          target/tg --help >/dev/null
-          ! otool -L target/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
-
-      - name: Archive
-        run: |
-          mkdir -p archive
-          cp target/tg LICENSE archive/
-          tar -C archive -czf tg-${{ github.ref_name }}-darwin-arm64.tar.gz \
-            tg LICENSE
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tg-${{ github.ref_name }}-darwin-arm64
-          path: tg-${{ github.ref_name }}-darwin-arm64.tar.gz
-
-  build-linux:
-    name: build (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
-    # Building on 22.04 keeps the glibc floor at 2.35.
-    container: ubuntu:22.04
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-24.04
-            uname: x86_64
-          - target: linux-arm64
-            runner: ubuntu-24.04-arm
-            uname: aarch64
-
-    steps:
-      - name: Install build tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            curl \
-            ca-certificates
-
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Verify runner architecture
-        run: test "$(uname -m)" = "${{ matrix.uname }}"
-
-      - name: Build
-        env:
-          CGO_ENABLED: 0
-        run: |
-          mkdir -p target
-          go build -buildvcs=false -trimpath -ldflags=-s -o target/tg ./cmd/tg
-
-      - name: Verify binary and glibc floor
-        run: |
-          target/tg --help >/dev/null
-          ! ldd target/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
-          ! readelf --version-info target/tg | grep -Eq 'GLIBC_2\.(3[6-9]|[4-9][0-9]|[1-9][0-9]{2,})|GLIBC_[3-9]'
-
-      - name: Archive
-        run: |
-          mkdir -p archive
-          cp target/tg LICENSE archive/
-          tar -C archive -czf tg-${{ github.ref_name }}-${{ matrix.target }}.tar.gz \
-            tg LICENSE
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tg-${{ github.ref_name }}-${{ matrix.target }}
-          path: tg-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
-
-  build-windows:
-    name: build (windows-x86_64)
-    runs-on: windows-latest
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Build
-        env:
-          CGO_ENABLED: 0
-        run: |
-          New-Item -ItemType Directory -Force target | Out-Null
-          go build -buildvcs=false -trimpath -ldflags=-s -o target/tg.exe ./cmd/tg
-
-      - name: Verify and test
-        env:
-          CGO_ENABLED: 0
-          TG_BIN: ${{ github.workspace }}\target\tg.exe
-        run: |
-          target/tg.exe --help
-          go test -count=1 ./...
-
-      - name: Archive
-        run: Compress-Archive -Path target/tg.exe,LICENSE -DestinationPath tg-${{ github.ref_name }}-windows-x86_64.zip
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tg-${{ github.ref_name }}-windows-x86_64
-          path: tg-${{ github.ref_name }}-windows-x86_64.zip
-
   release:
-    needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
+      actions: read
       contents: write
-
+    env:
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
         with:
-          pattern: tg-*
-          merge-multiple: true
-
-      - uses: softprops/action-gh-release@v3
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          target_sha="$(git rev-parse HEAD)"
+          ci_conclusion=$(gh run list --workflow ci.yml --branch main \
+            --commit "$target_sha" --limit 1 --json conclusion --jq '.[0].conclusion')
+          if [[ "$ci_conclusion" != success ]]; then
+            echo "CI must pass on main for commit $target_sha before releasing." >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@v7
         with:
-          files: |
-            tg-*.tar.gz
-            tg-*.zip
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: true
+          go-version-file: go.mod
+      - name: Build archives
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.18.3
+          args: release --clean --skip=publish
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(dist/tg_linux_amd64_v1/tg --version)" = "tg $RELEASE_TAG"
+          (cd dist && sha256sum --check checksums.txt)
+          flags=(--latest)
+          if [[ "$RELEASE_TAG" == v0.* || "$RELEASE_TAG" == *-* ]]; then
+            flags=(--prerelease --latest=false)
+          fi
+          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
+            --generate-notes "${flags[@]}" dist/*.tar.gz dist/*.zip dist/checksums.txt

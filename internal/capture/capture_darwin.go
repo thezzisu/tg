@@ -13,19 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/keys"
-	"github.com/xiaotianxt/tg/internal/logx"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/keys"
+	"github.com/thezzisu/tg/internal/logx"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
-// loginCapture (macOS) authenticates sudo, then reads the account key material
-// out of the client's PBKDF2 call during a re-login. The default dtrace backend
-// orchestrates its own setup (ad-hoc re-sign plus, when needed, relaunching the
-// client as the user) via prepareClientForCapture and reads the argument
-// in-kernel without stopping the client. loginBackendLLDB selects the slower
-// fallback that keeps the manual setup contract and stops the process on every
-// PBKDF2 call.
 func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend loginBackend) (*keys.Material, error) {
 	if err := validateSudoCredentials(ctx, timeout); err != nil {
 		return nil, err
@@ -36,10 +29,6 @@ func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend
 	}
 	defer os.RemoveAll(workDir)
 
-	// The LLDB fallback keeps the manual contract: it attaches to a client the
-	// user has already re-signed and relaunched. Its own error hints cover the
-	// setup, and it exists precisely for environments where the dtrace path (and
-	// its automation) does not work.
 	if backend == loginBackendLLDB {
 		pid, err := clientPID()
 		if err != nil {
@@ -61,24 +50,21 @@ func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend
 	if err != nil {
 		return nil, err
 	}
-	// Re-sign the bundle and bring up a traceable instance for the user, so the
-	// only thing left for them is the log-out/log-in that triggers the key
-	// derivation.
-	prep, err := prepareClientForCapture(ctx, e)
+	prep, err := prepareClientForCapture(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if prep.relaunched {
-		logx.Infof("已重新签名并重启%s,以便追踪其登录。", dict.AppLocalizedName)
+		logx.Infof("Re-signed and restarted the desktop client for login tracing.")
 	}
-	logx.Infof("现在请在%s里退出登录,再重新登录一次(右下角「设置」->「退出登录」,然后重新登录)。请在 %d 秒内完成。", dict.AppLocalizedName, timeout)
+	logx.Infof("Log out and log back in once inside the desktop client within %d seconds.", timeout)
 	return dtraceCapture(ctx, prep.pid, dtracePath, workDir, timeout)
 }
 
 func clientPID() (int, error) {
-	out, err := exec.Command("pgrep", "-x", dict.DesktopAppProcess()).Output()
+	out, err := exec.Command("pgrep", "-x", paths.DesktopAppProcess()).Output()
 	if err != nil {
-		return 0, fmt.Errorf("%s is not running.", dict.AppDisplayName)
+		return 0, fmt.Errorf("Desktop client is not running.")
 	}
 	line := strings.TrimSpace(firstLine(string(out)))
 	pid, err := strconv.Atoi(line)
@@ -95,8 +81,6 @@ func firstLine(s string) string {
 	return s
 }
 
-// validateSudoCredentials runs `sudo -v`, reading the password prompt from
-// /dev/tty so it works even when stdin is not a terminal.
 func validateSudoCredentials(ctx context.Context, timeout int) error {
 	cmd := exec.Command("sudo", "-v")
 	cmd.Stdout = nil
@@ -171,8 +155,6 @@ func lldbCapture(ctx context.Context, req captureRequest) (*keys.Material, error
 		"-o", "process continue",
 	)
 	cmd.Dir = req.workDir
-	// Own process group so a timeout/cancel can kill lldb's debugserver
-	// grandchild too (see killProcess).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
@@ -214,11 +196,9 @@ func withAttachRecoveryHint(message, errorOutput string) string {
 	return message + "\n\nmacOS denied the lldb/debugserver attach. Enable Developer Tools access for " +
 		"this terminal, restart the terminal, and retry. You can initialize the system setting " +
 		"with:\n\n  sudo DevToolsSecurity -enable\n\nThen rerun:\n\n  " +
-		"sudo tg keys lldb-login"
+		"tg keys lldb-login"
 }
 
-// waitWithTimeout waits for cmd, killing it and returning an error when the
-// timeout elapses or ctx is canceled first.
 func waitWithTimeout(ctx context.Context, cmd *exec.Cmd, timeoutSecs int) (processStatus, error) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -246,11 +226,6 @@ func killProcess(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
-	// The debugger/tracer runs under sudo and spawns a grandchild (lldb's
-	// debugserver, or dtrace) that inherits the stdout pipe. Killing only the
-	// direct child leaves the grandchild holding the pipe open, so cmd.Wait
-	// never returns. When the child was started with Setpgid, signal the whole
-	// process group so the grandchild is torn down too.
 	if pgid, err := syscall.Getpgid(cmd.Process.Pid); err == nil && pgid == cmd.Process.Pid {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}

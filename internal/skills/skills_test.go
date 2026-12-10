@@ -6,17 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiaotianxt/tg/internal/env"
+	"github.com/thezzisu/tg/internal/env"
 )
 
 func TestParseFrontmatter(t *testing.T) {
-	fm, ok := ParseFrontmatter("---\nname: core\ndescription: First line\n  second line\n---\n# Core\n")
-	if !ok || fm.Name != "core" || fm.Description != "First line second line" || fm.Hidden {
+	fm, ok := ParseFrontmatter("---\nname: tg-core\ndescription: First line\n  second line\n---\n# Core\n")
+	if !ok || fm.Name != "tg-core" || fm.Description != "First line second line" {
 		t.Fatalf("got %+v ok=%v", fm, ok)
-	}
-	fm, ok = ParseFrontmatter("---\nname: stub\ndescription: Stub.\nhidden: true\n---\n")
-	if !ok || !fm.Hidden {
-		t.Fatalf("expected hidden=true, ok=%v", ok)
 	}
 	if _, ok := ParseFrontmatter("# No frontmatter"); ok {
 		t.Fatal("accepted missing frontmatter")
@@ -57,6 +53,12 @@ func TestBundledCoreSkillRoutesEveryReferenceAndSkill(t *testing.T) {
 	if !ok {
 		t.Fatal("bundled core skill not found")
 	}
+	if byPrefixed, ok := cat.Find("tg-core"); !ok || byPrefixed.Name != "core" {
+		t.Fatalf("Find(tg-core) = %+v, %v", byPrefixed, ok)
+	}
+	if !strings.Contains(core.Content, "The Chinese Green App") {
+		t.Fatal("core skill must identify The Chinese Green App")
+	}
 	for _, f := range core.Files {
 		if strings.HasPrefix(f.Path, "references/") {
 			needle := "`" + f.Path + "`"
@@ -65,37 +67,27 @@ func TestBundledCoreSkillRoutesEveryReferenceAndSkill(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range cat.Visible() {
+	for _, s := range cat.Skills {
 		if s.Name == "core" {
 			continue
 		}
 		needle := "| `" + s.Name + "` |"
 		if !strings.Contains(core.Content, needle) {
-			t.Errorf("core SKILL.md does not route to visible skill %q", s.Name)
-		}
-	}
-	// The discovery stub exists by name (`tg`) but stays hidden from Visible().
-	stub, ok := cat.Find("tg")
-	if !ok || !stub.Hidden {
-		t.Fatalf("expected hidden discovery stub 'tg', got %+v, %v", stub, ok)
-	}
-	for _, v := range cat.Visible() {
-		if v.Name == "tg" {
-			t.Fatal("hidden discovery stub appeared in Visible()")
+			t.Errorf("core SKILL.md does not route to skill %q", s.Name)
 		}
 	}
 }
 
 func TestOverrideSkillsDir(t *testing.T) {
 	dir := t.TempDir()
-	sdir := filepath.Join(dir, "custom", "references")
+	sdir := filepath.Join(dir, "tg-custom", "references")
 	if err := os.MkdirAll(sdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "custom", "SKILL.md"), []byte("---\nname: custom\ndescription: Custom Telegram guide\n---\n# Custom\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "tg-custom", "SKILL.md"), []byte("---\nname: tg-custom\ndescription: Custom guide\n---\n# Custom\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sdir, "notes.md"), []byte("Telegram notes\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sdir, "notes.md"), []byte("Custom notes\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e := env.Env{Getenv: func(k string) string {
@@ -108,11 +100,7 @@ func TestOverrideSkillsDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cat.Visible()) != 1 || cat.Visible()[0].Name != "custom" {
-		t.Fatalf("got %+v", cat.Visible())
-	}
-	// Cover names in custom skills are rendered to real app names too.
-	if strings.Contains(cat.Visible()[0].Description, "Telegram") {
-		t.Fatalf("description was not rendered through dict: %q", cat.Visible()[0].Description)
+	if len(cat.Skills) != 1 || cat.Skills[0].Name != "custom" {
+		t.Fatalf("got %+v", cat.Skills)
 	}
 }

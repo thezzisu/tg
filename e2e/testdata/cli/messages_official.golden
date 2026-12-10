@@ -3,22 +3,22 @@ Chat with: News Feed (gh_news)
 Showing latest 5 messages
 
 [2024-05-19 08:00]
-News Feed: [文章] News Feed
-  · 今日要闻
+News Feed: [article] News Feed
+  - Top Headlines
     https://example.com/news/1
-  · 第二篇
+  - Second Story
     https://example.com/news/2
 [2024-05-19 12:00]
-News Feed: [文章] News Feed
-  · 午间快讯 - 只有一篇时显示摘要
+News Feed: [article] News Feed
+  - Midday Brief - Shown when single article
     https://example.com/news/3
 [2024-05-19 15:00]
-News Feed: [通知] 支付成功
-  付款金额：￥30.00
-  商户名称：示例便利店
-  零钱
+News Feed: [notice] Payment Succeeded
+  Amount: $30.00
+  Merchant: Sample Store
+  Balance
 [2024-05-19 18:00]
-News Feed: [链接] 压缩推送 
+News Feed: [link] Compressed Push 
   https://example.com/news/4
 [2024-05-20 08:00]
 News Feed: biz shard secret

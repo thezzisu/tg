@@ -29,11 +29,11 @@ func lineXML(key, value string) string {
 }
 
 func TestDecodeOfficialPush(t *testing.T) {
-	receipt := `<line_content><topline><key><word><![CDATA[付款金额]]></word><hide_dash_line>1</hide_dash_line></key>` +
-		`<value><word><![CDATA[¥12.00]]></word><small_text_count>1</small_text_count></value></topline>` +
-		`<lines>` + lineXML("收款方", "Shop") +
-		`<line><key><word><![CDATA[隐藏键]]></word><hide>1</hide></key><value><word><![CDATA[only value]]></word></value></line>` +
-		lineXML("备注", "") + `</lines></line_content><opitems><opitem><word><![CDATA[查看]]></word></opitem></opitems>`
+	receipt := `<line_content><topline><key><word><![CDATA[Amount]]></word><hide_dash_line>1</hide_dash_line></key>` +
+		`<value><word><![CDATA[` + "\u00a512.00" + `]]></word><small_text_count>1</small_text_count></value></topline>` +
+		`<lines>` + lineXML("Merchant", "Shop") +
+		`<line><key><word><![CDATA[HiddenKey]]></word><hide>1</hide></key><value><word><![CDATA[only value]]></word></value></line>` +
+		lineXML("Note", "") + `</lines></line_content><opitems><opitem><word><![CDATA[View]]></word></opitem></opitems>`
 
 	for _, tc := range []struct {
 		name, body, want string
@@ -41,47 +41,47 @@ func TestDecodeOfficialPush(t *testing.T) {
 		{
 			"single article shows digest",
 			pushXML("", "", itemXML("Title One", "Digest one", "https://example.test/a?x=1&amp;y=2", "")),
-			"[文章] Acct Name\n  · Title One - Digest one\n    https://example.test/a?x=1&y=2",
+			"[article] Acct Name\n  - Title One - Digest one\n    https://example.test/a?x=1&y=2",
 		},
 		{
 			"three articles omit digests",
 			pushXML("", "", itemXML("T1", "D1", "https://example.test/1", "")+itemXML("T2", "D2", "https://example.test/2", "")+itemXML("T3", "", "https://example.test/3", "")),
-			"[文章] Acct Name\n  · T1\n    https://example.test/1\n  · T2\n    https://example.test/2\n  · T3\n    https://example.test/3",
+			"[article] Acct Name\n  - T1\n    https://example.test/1\n  - T2\n    https://example.test/2\n  - T3\n    https://example.test/3",
 		},
 		{
 			"missing url falls back to shorturl, then none",
 			pushXML("", "", itemXML("T1", "", "", "https://example.test/s")+itemXML("T2", "", "", "")),
-			"[文章] Acct Name\n  · T1\n    https://example.test/s\n  · T2",
+			"[article] Acct Name\n  - T1\n    https://example.test/s\n  - T2",
 		},
 		{
 			"untitled items are skipped",
 			pushXML("", "", itemXML("", "D0", "https://example.test/0", "")+itemXML("Only", "D1", "https://example.test/1", "")),
-			"[文章] Acct Name\n  · Only - D1\n    https://example.test/1",
+			"[article] Acct Name\n  - Only - D1\n    https://example.test/1",
 		},
 		{
 			"header falls back to item source",
 			strings.Replace(pushXML("", "", itemXML("T", "", "", "")), "<nickname><![CDATA[Acct Name]]></nickname>", "", 1),
-			"[文章] Item Source\n  · T",
+			"[article] Item Source\n  - T",
 		},
 		{
 			"receipt notice with topline and lines",
-			pushXML(`<title><![CDATA[支付成功]]></title><title_color><![CDATA[#000]]></title_color>`, receipt, itemXML("Item title", "", "https://example.test/r", "")),
-			"[通知] 支付成功\n  付款金额：¥12.00\n  收款方：Shop\n  only value\n  备注",
+			pushXML(`<title><![CDATA[Payment Succeeded]]></title><title_color><![CDATA[#000]]></title_color>`, receipt, itemXML("Item title", "", "https://example.test/r", "")),
+			"[notice] Payment Succeeded\n  Amount: \u00a512.00\n  Merchant: Shop\n  only value\n  Note",
 		},
 		{
 			"flat notice without header title uses item title and trims key colon",
-			pushXML(`<title><![CDATA[]]></title>`, `<flat_content><lines>`+lineXML("时间：", "10:00")+lineXML("地点:", "Here")+`</lines></flat_content>`, itemXML("Reminder", "", "", "")),
-			"[通知] Reminder\n  时间：10:00\n  地点：Here",
+			pushXML(`<title><![CDATA[]]></title>`, `<flat_content><lines>`+lineXML("Time\uff1a", "10:00")+lineXML("Place:", "Here")+`</lines></flat_content>`, itemXML("Reminder", "", "", "")),
+			"[notice] Reminder\n  Time: 10:00\n  Place: Here",
 		},
 		{
 			"template without lines is an article",
 			pushXML(`<title><![CDATA[Header only]]></title>`, `<line_content><lines></lines></line_content>`, itemXML("Art", "Dig", "", "")),
-			"[文章] Acct Name\n  · Art - Dig",
+			"[article] Acct Name\n  - Art - Dig",
 		},
 		{
 			"no items and no lines keeps the link display",
 			pushXML("", "", ""),
-			"[链接] outer \n  https://example.test/outer",
+			"[link] outer \n  https://example.test/outer",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,29 +94,29 @@ func TestDecodeOfficialPush(t *testing.T) {
 
 func TestDecodePayment(t *testing.T) {
 	transfer := func(sub, fee, memo string) string {
-		return `<msg><appmsg appid="" sdkver=""><title>转账</title><des>fallback des</des><type>2000</type>` +
+		return `<msg><appmsg appid="" sdkver=""><title>Transfer</title><des>fallback des</des><type>2000</type>` +
 			`<wcpayinfo><paysubtype>` + sub + `</paysubtype><feedesc><![CDATA[` + fee + `]]></feedesc><transcationid><![CDATA[t1]]></transcationid>` +
 			`<transferid><![CDATA[x1]]></transferid><pay_memo><![CDATA[` + memo + `]]></pay_memo><begintransfertime><![CDATA[1]]></begintransfertime></wcpayinfo></appmsg></msg>`
 	}
 	packet := func(receiver, sender string) string {
-		return `<msg><appmsg appid="" sdkver=""><title>红包标题</title><des>fallback des</des><type>2001</type>` +
+		return `<msg><appmsg appid="" sdkver=""><title>Packet Title</title><des>fallback des</des><type>2001</type>` +
 			`<wcpayinfo><templateid><![CDATA[1]]></templateid><url><![CDATA[https://example.test/p]]></url><iconurl><![CDATA[]]></iconurl>` +
-			`<receivertitle><![CDATA[` + receiver + `]]></receivertitle><sendertitle><![CDATA[` + sender + `]]></sendertitle><scenetext><![CDATA[红包]]></scenetext></wcpayinfo></appmsg></msg>`
+			`<receivertitle><![CDATA[` + receiver + `]]></receivertitle><sendertitle><![CDATA[` + sender + `]]></sendertitle><scenetext><![CDATA[Packet]]></scenetext></wcpayinfo></appmsg></msg>`
 	}
 
 	for _, tc := range []struct {
 		name, body, want string
 	}{
-		{"transfer sent (legacy code)", transfer("1", "￥12.00", ""), "[转账] ¥12.00 发起"},
-		{"transfer sent with memo", transfer("8", "¥3.50", "lunch"), "[转账] ¥3.50 发起 - lunch"},
-		{"transfer accepted", transfer("3", "￥12.00", ""), "[转账] ¥12.00 已收款"},
-		{"transfer returned", transfer("4", "￥12.00", ""), "[转账] ¥12.00 已退还"},
-		{"transfer unknown status", transfer("10", "￥1,000.00", ""), "[转账] ¥1,000.00 状态10"},
-		{"transfer missing amount keeps card", transfer("8", "", "memo"), "[转账] 转账 - fallback des"},
-		{"red packet greeting", packet("Best wishes", "Best wishes"), "[红包] Best wishes"},
-		{"red packet sender title fallback", packet("", "From sender"), "[红包] From sender"},
-		{"red packet with CDATA type", strings.Replace(packet("Wish", ""), "<type>2001</type>", "<type><![CDATA[2001]]></type>", 1), "[红包] Wish"},
-		{"red packet without greeting keeps card", packet("", ""), "[红包] 红包标题 - fallback des"},
+		{"transfer sent (legacy code)", transfer("1", "\uffe512.00", ""), "[transfer] \u00a512.00 sent"},
+		{"transfer sent with memo", transfer("8", "\u00a53.50", "lunch"), "[transfer] \u00a53.50 sent - lunch"},
+		{"transfer accepted", transfer("3", "\uffe512.00", ""), "[transfer] \u00a512.00 accepted"},
+		{"transfer returned", transfer("4", "\uffe512.00", ""), "[transfer] \u00a512.00 returned"},
+		{"transfer unknown status", transfer("10", "\uffe51,000.00", ""), "[transfer] \u00a51,000.00 status10"},
+		{"transfer missing amount keeps card", transfer("8", "", "memo"), "[transfer] Transfer - fallback des"},
+		{"red packet greeting", packet("Best wishes", "Best wishes"), "[red packet] Best wishes"},
+		{"red packet sender title fallback", packet("", "From sender"), "[red packet] From sender"},
+		{"red packet with CDATA type", strings.Replace(packet("Wish", ""), "<type>2001</type>", "<type><![CDATA[2001]]></type>", 1), "[red packet] Wish"},
+		{"red packet without greeting keeps card", packet("", ""), "[red packet] Packet Title - fallback des"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lt := int64(2000)<<32 | 49

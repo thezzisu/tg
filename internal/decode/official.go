@@ -75,12 +75,12 @@ func articleSource(mm string, items []articleItem) string {
 
 func displayArticles(source string, items []articleItem) string {
 	var out strings.Builder
-	out.WriteString("[文章]")
+	out.WriteString("[article]")
 	if source != "" {
 		out.WriteString(" " + source)
 	}
 	for _, item := range items {
-		out.WriteString("\n  · " + item.title)
+		out.WriteString("\n  - " + item.title)
 		if len(items) == 1 && item.digest != "" {
 			out.WriteString(" - " + item.digest)
 		}
@@ -91,7 +91,7 @@ func displayArticles(source string, items []articleItem) string {
 	return out.String()
 }
 
-// decodeTemplateNotice renders `[通知] <title>` and one line per template
+// decodeTemplateNotice renders `[notice] <title>` and one line per template
 // row: the `<topline>` and the `<lines>` of `<line_content>` and
 // `<flat_content>`, in that order.
 func decodeTemplateNotice(mm string, items []articleItem) (string, bool) {
@@ -122,7 +122,7 @@ func decodeTemplateNotice(mm string, items []articleItem) (string, bool) {
 	if title == "" && len(items) > 0 {
 		title = items[0].title
 	}
-	out := "[通知]"
+	out := "[notice]"
 	if title != "" {
 		out += " " + title
 	}
@@ -145,7 +145,7 @@ func appendTemplateLines(lines []string, container string) []string {
 	}
 }
 
-// appendTemplateLine adds `<key>：<value>` for one row. A key marked
+// appendTemplateLine adds `<key>: <value>` for one row. A key marked
 // `<hide>1</hide>` is not shown by the client, so only its value is kept.
 func appendTemplateLine(lines []string, row string) []string {
 	var key, value string
@@ -153,7 +153,7 @@ func appendTemplateLine(lines []string, row string) []string {
 		kBody := k.Body(row)
 		if hide, _ := cdataField(kBody, "hide"); hide != "1" {
 			key, _ = cdataField(kBody, "word")
-			key = strings.TrimRight(key, "：:")
+			key = strings.TrimRight(key, ":\uff1a")
 		}
 	}
 	if v, ok := FindXMLElement(row, "value"); ok {
@@ -161,7 +161,7 @@ func appendTemplateLine(lines []string, row string) []string {
 	}
 	switch {
 	case key != "" && value != "":
-		return append(lines, key+"："+value)
+		return append(lines, key+": "+value)
 	case key != "":
 		return append(lines, key)
 	case value != "":

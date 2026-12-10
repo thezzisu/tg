@@ -1,8 +1,8 @@
 // Package e2e is tg's black-box contract suite. It runs the tg binary against
 // an encrypted fixture database directory with an isolated HOME and TMPDIR,
-// and asserts only what users, scripts and MCP clients observe: stdout,
-// essential stderr text, exit codes, files written and JSON shapes. Internals
-// can change freely underneath it.
+// and asserts only what users and scripts observe: stdout, essential stderr
+// text, exit codes, files written and JSON shapes. Internals can change freely
+// underneath it.
 package e2e
 
 import (
@@ -97,6 +97,7 @@ func (e *Env) environ() []string {
 	env := []string{
 		"HOME=" + e.Home,
 		"USERPROFILE=" + e.Home,
+		"XDG_DATA_HOME=" + filepath.Join(e.Home, ".local", "share"),
 		"APPDATA=" + filepath.Join(e.Home, "AppData", "Roaming"),
 		"LOCALAPPDATA=" + filepath.Join(e.Home, "AppData", "Local"),
 		"TMPDIR=" + e.Tmp,
@@ -145,7 +146,7 @@ func (e *Env) run(t *testing.T, args ...string) Result {
 	return Result{Args: args, Stdout: stdout.String(), Stderr: stderr.String(), Code: code}
 }
 
-// tg runs tg against the shared fixture with --db-dir and --keys appended.
+// tg runs tg against the shared fixture with --db-dir and --state-db appended.
 func tg(t *testing.T, args ...string) Result {
 	t.Helper()
 	return newEnv(t).run(t, fixtureArgs(args...)...)
@@ -154,7 +155,7 @@ func tg(t *testing.T, args ...string) Result {
 // fixtureArgs appends the source flags every data command needs.
 func fixtureArgs(args ...string) []string {
 	fx := fixture()
-	return append(append([]string{}, args...), "--db-dir", fx.DBDir, "--keys", fx.Keys)
+	return append(append([]string{}, args...), "--db-dir", fx.DBDir, "--state-db", fx.StateDB)
 }
 
 func (r Result) mustSucceed(t *testing.T) Result {
@@ -190,7 +191,7 @@ func (r Result) stdoutHas(t *testing.T, wants ...string) {
 // normalize replaces machine-specific paths with stable placeholders.
 func normalize(text string, extra ...string) string {
 	fx := fixture()
-	pairs := append([]string{fx.Keys, "<KEYS>", fx.DBDir, "<DB_DIR>", fx.Root, "<FIXTURE>"}, extra...)
+	pairs := append([]string{fx.StateDB, "<KEYS>", fx.DBDir, "<DB_DIR>", fx.Root, "<FIXTURE>"}, extra...)
 	for i := 0; i+1 < len(pairs); i += 2 {
 		if pairs[i] != "" {
 			text = strings.ReplaceAll(text, pairs[i], pairs[i+1])

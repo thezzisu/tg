@@ -7,14 +7,14 @@ import (
 
 	"golang.org/x/arch/arm64/arm64asm"
 
-	"github.com/xiaotianxt/tg/internal/dict"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 // ---- x86_64 -----------------------------------------------------------------
 
 func findX8664Hook(text, rodata *sectionData, relocations map[uint64]bool, unwind *unwindSections) (uint64, error) {
 	candidates := map[uint64]bool{}
-	for _, anchorOffset := range findBytes(rodata.data, dict.CipherConfigAnchor) {
+	for _, anchorOffset := range findBytes(rodata.data, paths.CipherConfigAnchor) {
 		anchorAddress := rodata.address + uint64(anchorOffset)
 		for _, firstRef := range findX86RIPRefs(text, x8664LeaRSI, anchorAddress) {
 			if firstRef < 7 || !bytesEqual(text.data, firstRef-7, x8664LeaRDI[:]) {
@@ -57,7 +57,7 @@ const (
 func findAarch64Hook(text, rodata *sectionData, relocations map[uint64]bool, unwind *unwindSections) (uint64, error) {
 	adrpIndices := aarch64ADRPIndices(text.data)
 	candidates := map[uint64]bool{}
-	for _, anchorOffset := range findBytes(rodata.data, dict.CipherConfigAnchor) {
+	for _, anchorOffset := range findBytes(rodata.data, paths.CipherConfigAnchor) {
 		anchorAddress := rodata.address + uint64(anchorOffset)
 		for _, anchorRef := range aarch64ADRPAddRefs(text, adrpIndices, anchorAddress) {
 			start, end, err := unwind.functionRange(instructionAddress(text, anchorRef))

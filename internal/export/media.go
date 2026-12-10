@@ -8,14 +8,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xiaotianxt/tg/internal/decode"
-	"github.com/xiaotianxt/tg/internal/dict"
-	"github.com/xiaotianxt/tg/internal/env"
-	"github.com/xiaotianxt/tg/internal/logx"
-	"github.com/xiaotianxt/tg/internal/media"
-	"github.com/xiaotianxt/tg/internal/par"
-	"github.com/xiaotianxt/tg/internal/store"
-	"github.com/xiaotianxt/tg/internal/voice"
+	"github.com/thezzisu/tg/internal/decode"
+	"github.com/thezzisu/tg/internal/env"
+	"github.com/thezzisu/tg/internal/logx"
+	"github.com/thezzisu/tg/internal/media"
+	"github.com/thezzisu/tg/internal/par"
+	"github.com/thezzisu/tg/internal/store"
+	"github.com/thezzisu/tg/internal/voice"
 )
 
 // MediaKind is the state of one media item in the export pipeline.
@@ -253,7 +252,7 @@ func fileExportType(localType int64) int {
 // pictures in one batched JPEG stage, and warns about what was not saved.
 func exportMedia(e env.Env, src mediaSources, jobs []mediaJob, dir, username string, jobCount int) []MediaOutcome {
 	if !src.ok {
-		logx.Warnf("%s data directory not found, cached image/video/file export skipped", dict.AppDisplayName)
+		logx.Warnf("Client data directory not found, cached image/video/file export skipped")
 		return nil
 	}
 	if len(jobs) == 0 {
@@ -356,19 +355,19 @@ func convertJPEGs(outcomes []MediaOutcome, ffmpeg func() (string, error), jobs i
 
 // exportSticker writes a cached sticker as `<user>_Sticker_47_NNNN.<ext>`:
 // as stored when its format is recognized, else decrypted with the
-// sticker's AES key; TGGF pictures are converted to JPEG.
+// sticker's AES key; WXGF pictures are converted to JPEG.
 func exportSticker(j mediaJob, dir, username string, ffmpeg func() (string, error)) MediaOutcome {
 	data, err := os.ReadFile(j.src)
 	if err != nil {
 		return failed(j.index, fmt.Errorf("read cached sticker %s: %w", j.src, err))
 	}
 	write := func(data []byte, ext string) MediaOutcome {
-		if ext == "tggf" {
+		if ext == "wxgf" {
 			path, err := ffmpeg()
 			if err != nil {
 				return failed(j.index, err)
 			}
-			if data, err = media.TGGFToJPEG(path, data); err != nil {
+			if data, err = media.WXGFToJPEG(path, data); err != nil {
 				return failed(j.index, err)
 			}
 			ext = "jpg"

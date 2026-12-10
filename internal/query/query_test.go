@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xiaotianxt/tg/internal/msgdb"
+	"github.com/thezzisu/tg/internal/msgdb"
 )
 
 func TestParseFields(t *testing.T) {
@@ -40,8 +40,8 @@ func TestValidate(t *testing.T) {
 		{"window overflow", func(o *Options) { o.Limit, o.Offset = 1, math.MaxInt }, "--limit plus --offset is too large"},
 		{"too many", func(o *Options) { o.Not = make([]string, 17) }, "--not accepts at most 16 values"},
 		{"blank", func(o *Options) { o.RawContains = []string{" "} }, "--raw-contains cannot be empty"},
-		{"long", func(o *Options) { o.Contains = []string{strings.Repeat("字", 257)} }, "--contains values must be <= 256 characters"},
-		{"max length", func(o *Options) { o.Contains = []string{strings.Repeat("字", 256)} }, ""},
+		{"long", func(o *Options) { o.Contains = []string{strings.Repeat("\u5b57", 257)} }, "--contains values must be <= 256 characters"},
+		{"max length", func(o *Options) { o.Contains = []string{strings.Repeat("\u5b57", 256)} }, ""},
 		{"no bound", func(o *Options) { o.Contains = nil }, "refusing to return every message"},
 		{"not alone", func(o *Options) { o.Contains, o.Not = nil, []string{"x"} }, "refusing to return every message"},
 		{"since bound", func(o *Options) { o.Contains, o.Since = nil, msgdb.At(1) }, ""},
@@ -84,7 +84,7 @@ func TestEscapeCell(t *testing.T) {
 		{"x\x1by\u0085", 100, `x\u{001b}y\u{0085}`},
 		{"bob message 5", 6, "bob me..."},
 		{"exact", 5, "exact"},
-		{"中文内容", 2, "中文..."},
+		{"\u4e2d\u6587\u5185\u5bb9", 2, "\u4e2d\u6587..."},
 		{"", 0, ""},
 		{"a", 0, "..."},
 	} {

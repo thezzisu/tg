@@ -4,20 +4,20 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/xiaotianxt/tg/internal/contacts"
-	"github.com/xiaotianxt/tg/internal/dict"
+	"github.com/thezzisu/tg/internal/contacts"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
 func TestDirectID(t *testing.T) {
 	cases := map[string]bool{
-		"":                         true,
-		"  ":                       true,
-		dict.AccountIDPrefix + "x": true,
-		"gh_news":                  true,
-		"room@chatroom":            true,
-		" room@chatroom ":          true,
-		"Alice":                    false,
-		"xgh_news":                 false,
+		"":                          true,
+		"  ":                        true,
+		paths.AccountIDPrefix + "x": true,
+		"gh_news":                   true,
+		"room@chatroom":             true,
+		" room@chatroom ":           true,
+		"Alice":                     false,
+		"xgh_news":                  false,
 	}
 	for in, want := range cases {
 		if _, got := DirectID(in); got != want {
@@ -51,7 +51,7 @@ func fullLevenshtein(a, b []rune) int {
 }
 
 func TestBoundedLevenshteinMatchesFull(t *testing.T) {
-	words := []string{"", "a", "ab", "ba", "abc", "kitten", "sitting", "李雨田", "田雨", "flaw", "lawn"}
+	words := []string{"", "a", "ab", "ba", "abc", "kitten", "sitting", "\u674e\u96e8\u7530", "\u7530\u96e8", "flaw", "lawn"}
 	for _, l := range words {
 		for _, r := range words {
 			full := fullLevenshtein([]rune(l), []rune(r))
@@ -85,7 +85,7 @@ func TestScorerTiers(t *testing.T) {
 		{"alice", "A lice", NormalizedExactScore, true},
 		{"li", "Alice", ContainsScore, true},
 		{"ALI", "alice zhang", NormalizedContainsScore, true},
-		{"Linux 2026", "Linux 俱乐部 #2026🌅", TokenScore, true},
+		{"Linux 2026", "Linux Club #2026\U0001F305", TokenScore, true},
 		{"Alic Zhang", "Alice Zhang", TokenScore, true},
 		{"Alce", "Alice", FuzzyScore + 80, true},
 		{"zz", "Alice", 0, false},
@@ -98,15 +98,15 @@ func TestScorerTiers(t *testing.T) {
 			t.Errorf("Score(%q, %q) = %d,%v want %d,%v", c.query, c.field, got, ok, c.want, c.ok)
 		}
 	}
-	if _, ok := NewScorer(" \t　"); ok {
+	if _, ok := NewScorer(" \t\u3000"); ok {
 		t.Error("whitespace-only query must not match")
 	}
 }
 
 func TestScorerFieldLenCountsRunes(t *testing.T) {
-	s, _ := NewScorer("田雨坤")
-	_, _, n, ok := s.Score("田雨 坤")
-	if !ok || n != utf8.RuneCountInString("田雨坤") {
+	s, _ := NewScorer("\u7530\u96e8\u5764")
+	_, _, n, ok := s.Score("\u7530\u96e8 \u5764")
+	if !ok || n != utf8.RuneCountInString("\u7530\u96e8\u5764") {
 		t.Errorf("field len %d ok %v", n, ok)
 	}
 }

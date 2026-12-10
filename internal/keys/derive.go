@@ -1,3 +1,5 @@
+// Package keys manages tg's SQLite state database (`state.db`), SQLCipher
+// page-1 HMAC verification, and PBKDF2-HMAC-SHA512 database key derivation.
 package keys
 
 import (
@@ -5,32 +7,101 @@ import (
 	"crypto/pbkdf2"
 	"crypto/sha512"
 	"crypto/subtle"
-	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 
-	"github.com/xiaotianxt/tg/internal/par"
+	"github.com/thezzisu/tg/internal/par"
+	"github.com/thezzisu/tg/internal/paths"
 )
 
+// PageSize is the SQLCipher page size of every source database.
+const PageSize = 4096
+
+var sqliteHeader = []byte("SQLite format 3\x00")
+
 const (
-	saltSize  = 16
-	ivSize    = 16
-	hmacSize  = 64
-	keySize   = 32
-	kdfRounds = 256_000
-	// deriveAutoCap bounds parallel KDF derivation when --jobs is 0. Each
-	// group runs 256k PBKDF2 rounds, so this is CPU bound, not I/O bound.
+	saltSize      = 16
+	ivSize        = 16
+	hmacSize      = 64
+	keySize       = 32
+	kdfRounds     = 256_000
 	deriveAutoCap = 8
 )
+
+// DerivedKey holds the 16-byte page-1 salt and verified 32-byte encryption key
+// for one encrypted source database.
+type DerivedKey struct {
+	Salt [16]byte
+	Key  [32]byte
+}
+
+// KeyMap maps a database's relative path under db_storage to its DerivedKey.
+type KeyMap map[string]DerivedKey
+
+// Wipe zeroes every key in km.
+func (km KeyMap) Wipe() {
+	for k, v := range km {
+		clear(v.Key[:])
+		clear(v.Salt[:])
+		km[k] = v
+	}
+}
+
+// SourceDatabase is one cataloged *.db file under db_storage.
+type SourceDatabase struct {
+	RelPath  string
+	FullPath string
+}
+
+// CollectSourceDatabases lists every *.db file under root, sorted by relative path.
+func CollectSourceDatabases(root string) ([]SourceDatabase, error) {
+	if st, err := os.Stat(root); err != nil || !st.IsDir() {
+		return nil, errors.New("Source database directory does not exist")
+	}
+	var out []SourceDatabase
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			rel, _ := filepath.Rel(root, p)
+			return fmt.Errorf("Cannot read source directory %s: %w", rel, err)
+		}
+		if d.Type().IsRegular() && filepath.Ext(p) == ".db" {
+			rel, _ := filepath.Rel(root, p)
+			out = append(out, SourceDatabase{RelPath: filepath.ToSlash(rel), FullPath: p})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RelPath < out[j].RelPath })
+	return out, nil
+}
+
+// ReadPage1 reads the first page of a database file.
+func ReadPage1(path, label string) ([]byte, error) {
+	f, err := paths.OpenSharedRead(path)
+	if err != nil {
+		return nil, fmt.Errorf("Cannot open source database %s: %w", label, err)
+	}
+	defer f.Close()
+	page := make([]byte, PageSize)
+	if _, err := io.ReadFull(f, page); err != nil {
+		return nil, fmt.Errorf("Cannot read page 1 from %s: %w", label, err)
+	}
+	return page, nil
+}
 
 // KeyStatus is one database's key outcome.
 type KeyStatus int
 
 const (
-	// StatusMissing means no verified key is available for the database.
 	StatusMissing KeyStatus = iota
-	// StatusReused means an existing all_keys.json key still verifies.
 	StatusReused
-	// StatusDerived means the key was derived from account material now.
 	StatusDerived
 )
 
@@ -51,24 +122,15 @@ type DatabaseOutcome struct {
 	Status  KeyStatus
 }
 
-// Derivation is the result of deriving keys for one db_storage tree. Counts
-// come from the per-database outcomes, never from subtraction.
+// Derivation is the result of deriving keys for one db_storage tree.
 type Derivation struct {
-	// Outcomes are in sorted relative-path order, one per encrypted database.
-	Outcomes []DatabaseOutcome
-	// Keys holds the verified keys to write to all_keys.json.
-	Keys KeyFile
-	// DerivedSalts is how many distinct salts the KDF ran for and matched.
+	Outcomes     []DatabaseOutcome
+	Keys         KeyMap
 	DerivedSalts int
 }
 
-// Total is the number of encrypted databases considered.
-func (d Derivation) Total() int { return len(d.Outcomes) }
-
-// Reused counts databases whose existing key was kept.
-func (d Derivation) Reused() int { return d.count(StatusReused) }
-
-// Derived counts databases that received a freshly derived key.
+func (d Derivation) Total() int   { return len(d.Outcomes) }
+func (d Derivation) Reused() int  { return d.count(StatusReused) }
 func (d Derivation) Derived() int { return d.count(StatusDerived) }
 
 func (d Derivation) count(status KeyStatus) int {
@@ -81,7 +143,6 @@ func (d Derivation) count(status KeyStatus) int {
 	return n
 }
 
-// Missing lists databases without a verified key, in sorted order.
 func (d Derivation) Missing() []string {
 	var out []string
 	for _, o := range d.Outcomes {
@@ -92,7 +153,6 @@ func (d Derivation) Missing() []string {
 	return out
 }
 
-// IsComplete reports whether every considered database has a verified key.
 func (d Derivation) IsComplete() bool {
 	return d.Total() > 0 && len(d.Missing()) == 0
 }
@@ -103,11 +163,10 @@ type encryptedPage struct {
 	salt  [16]byte
 }
 
-// DeriveFromStorage reads every encrypted database under dbStorage and
-// returns a verified key for each one it can, reusing a still-valid existing
-// key when present and otherwise running the database KDF once per distinct
-// salt across up to jobs goroutines.
-func DeriveFromStorage(material *[32]byte, dbStorage string, existing KeyFile, jobs int) (Derivation, error) {
+// DeriveFromStorage reads every encrypted database under dbStorage and returns
+// verified keys, reusing still-valid existing keys and running PBKDF2 once per
+// distinct new salt.
+func DeriveFromStorage(material *[32]byte, dbStorage string, existing KeyMap, jobs int) (Derivation, error) {
 	pages, err := loadEncryptedPages(dbStorage)
 	if err != nil {
 		return Derivation{}, err
@@ -115,8 +174,8 @@ func DeriveFromStorage(material *[32]byte, dbStorage string, existing KeyFile, j
 	return deriveForPages(material, pages, existing, jobs), nil
 }
 
-// ValidatesAgainstStorage reports whether material derives a key that
-// verifies against at least one encrypted database under dbStorage.
+// ValidatesAgainstStorage reports whether material derives a key that verifies
+// against at least one encrypted database under dbStorage.
 func ValidatesAgainstStorage(material *[32]byte, dbStorage string) (bool, error) {
 	pages, err := loadEncryptedPages(dbStorage)
 	if err != nil {
@@ -133,36 +192,27 @@ func ValidatesAgainstStorage(material *[32]byte, dbStorage string) (bool, error)
 	return false, nil
 }
 
-// matchStorage reports whether kf holds a key that still verifies against at
-// least one encrypted database under dbStorage. It identifies which account a
-// keys file belongs to: a key derived for one account never verifies another
-// account's page 1, so a true result means these keys open this db_storage. The
-// check runs the cheap page-1 HMAC per database, not the KDF.
-//
-// A database whose page 1 cannot be read (a freshly created or partially written
-// *.db shorter than one page) is skipped, not treated as a mismatch: it must not
-// turn a keys file that opens this account into "no keys", only a genuine dir
-// error does.
-func matchStorage(kf KeyFile, dbStorage string) (bool, error) {
+// MatchStorage reports whether km holds at least one key that verifies against
+// page 1 of an encrypted database under dbStorage.
+func MatchStorage(km KeyMap, dbStorage string) (bool, error) {
 	sources, err := CollectSourceDatabases(dbStorage)
 	if err != nil {
 		return false, err
 	}
 	for _, src := range sources {
+		dk, ok := km[src.RelPath]
+		if !ok {
+			continue
+		}
 		page1, err := ReadPage1(src.FullPath, src.RelPath)
 		if err != nil {
 			continue
 		}
 		if len(page1) >= len(sqliteHeader) &&
 			subtle.ConstantTimeCompare(page1[:len(sqliteHeader)], sqliteHeader) == 1 {
-			continue // plaintext database: no key to match
+			continue
 		}
-		var p encryptedPage
-		p.rel = src.RelPath
-		p.page1 = page1
-		copy(p.salt[:], page1[:saltSize])
-		if key := validExistingKey(kf, p); key != nil {
-			clear(key[:])
+		if keyMatchesPage1(dk.Key[:], page1) {
 			return true, nil
 		}
 	}
@@ -182,7 +232,6 @@ func loadEncryptedPages(dbStorage string) ([]encryptedPage, error) {
 		}
 		if len(page1) >= len(sqliteHeader) &&
 			subtle.ConstantTimeCompare(page1[:len(sqliteHeader)], sqliteHeader) == 1 {
-			// A plaintext SQLite database needs no key.
 			continue
 		}
 		var p encryptedPage
@@ -199,8 +248,8 @@ type saltGroup struct {
 	sources []encryptedPage
 }
 
-func deriveForPages(material *[32]byte, pages []encryptedPage, existing KeyFile, jobs int) Derivation {
-	keys := KeyFile{}
+func deriveForPages(material *[32]byte, pages []encryptedPage, existing KeyMap, jobs int) Derivation {
+	outKeys := KeyMap{}
 	status := make(map[string]KeyStatus, len(pages))
 	allPaths := make([]string, 0, len(pages))
 
@@ -209,10 +258,9 @@ func deriveForPages(material *[32]byte, pages []encryptedPage, existing KeyFile,
 	for _, p := range pages {
 		allPaths = append(allPaths, p.rel)
 		status[p.rel] = StatusMissing
-		if key := validExistingKey(existing, p); key != nil {
-			keys[p.rel] = keyFields(key, &p.salt)
+		if dk, ok := existing[p.rel]; ok && keyMatchesPage1(dk.Key[:], p.page1) {
+			outKeys[p.rel] = DerivedKey{Salt: p.salt, Key: dk.Key}
 			status[p.rel] = StatusReused
-			clear(key[:])
 			continue
 		}
 		if _, seen := grouped[p.salt]; !seen {
@@ -221,8 +269,6 @@ func deriveForPages(material *[32]byte, pages []encryptedPage, existing KeyFile,
 		grouped[p.salt] = append(grouped[p.salt], p)
 	}
 
-	// Derive once per distinct salt, in a stable salt order so parallel and
-	// serial runs produce identical results.
 	sort.Slice(order, func(i, j int) bool {
 		return lessBytes(order[i][:], order[j][:])
 	})
@@ -242,15 +288,14 @@ func deriveForPages(material *[32]byte, pages []encryptedPage, existing KeyFile,
 	derivedSalts := 0
 	for i := range results {
 		key := results[i].key
-		keyHex := hex.EncodeToString(key[:])
-		saltHex := hex.EncodeToString(results[i].group.salt[:])
+		salt := results[i].group.salt
 		matched := false
 		for _, src := range results[i].group.sources {
 			if !keyMatchesPage1(key[:], src.page1) {
 				continue
 			}
 			matched = true
-			keys[src.rel] = map[string]string{"enc_key": keyHex, "salt": saltHex}
+			outKeys[src.rel] = DerivedKey{Salt: salt, Key: key}
 			status[src.rel] = StatusDerived
 		}
 		if matched {
@@ -265,36 +310,7 @@ func deriveForPages(material *[32]byte, pages []encryptedPage, existing KeyFile,
 	for i, rel := range allPaths {
 		outcomes[i] = DatabaseOutcome{RelPath: rel, Status: status[rel]}
 	}
-	return Derivation{Outcomes: outcomes, Keys: keys, DerivedSalts: derivedSalts}
-}
-
-func keyFields(key *[32]byte, salt *[16]byte) map[string]string {
-	return map[string]string{
-		"enc_key": hex.EncodeToString(key[:]),
-		"salt":    hex.EncodeToString(salt[:]),
-	}
-}
-
-// validExistingKey returns the existing key for a database when it decodes to
-// 32 bytes and still verifies against the database's page 1, else nil.
-func validExistingKey(existing KeyFile, p encryptedPage) *[32]byte {
-	fields, ok := existing[p.rel]
-	if !ok {
-		return nil
-	}
-	keyHex, ok := fields["enc_key"]
-	if !ok {
-		return nil
-	}
-	key, err := decodeHexKey(keyHex)
-	if err != nil {
-		return nil
-	}
-	if keyMatchesPage1(key[:], p.page1) {
-		return key
-	}
-	clear(key[:])
-	return nil
+	return Derivation{Outcomes: outcomes, Keys: outKeys, DerivedSalts: derivedSalts}
 }
 
 func deriveEncryptionKey(material *[32]byte, salt *[16]byte) [32]byte {
@@ -305,9 +321,6 @@ func deriveEncryptionKey(material *[32]byte, salt *[16]byte) [32]byte {
 	return key
 }
 
-// keyMatchesPage1 verifies a candidate key against page 1's SQLCipher HMAC:
-// the per-page MAC key is PBKDF2-HMAC-SHA512(key, salt^0x3a, 2), and the MAC
-// covers the page body plus the little-endian page number.
 func keyMatchesPage1(key, page1 []byte) bool {
 	if len(key) != keySize || len(page1) < PageSize {
 		return false
@@ -324,7 +337,7 @@ func keyMatchesPage1(key, page1 []byte) bool {
 	mac := hmac.New(sha512.New, macKey)
 	reserve := ivSize + hmacSize
 	mac.Write(page1[saltSize : PageSize-reserve+ivSize])
-	mac.Write([]byte{1, 0, 0, 0}) // page number 1, little-endian
+	mac.Write([]byte{1, 0, 0, 0})
 	return hmac.Equal(mac.Sum(nil), page1[PageSize-hmacSize:PageSize])
 }
 
