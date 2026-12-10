@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -487,9 +488,11 @@ func TestMCPInit(t *testing.T) {
 	}
 	e.run(t, "mcp", "audit").mustSucceed(t)
 
-	// State files other users can read are refused.
-	if err := os.Chmod(filepath.Join(dir, "config.json"), 0o644); err != nil {
-		t.Fatal(err)
+	// POSIX file modes cannot widen the Windows ACL in the same way.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(dir, "config.json"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.run(t, "mcp", "status").mustFail(t, 1)
 	}
-	e.run(t, "mcp", "status").mustFail(t, 1)
 }

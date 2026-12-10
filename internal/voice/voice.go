@@ -1,6 +1,6 @@
 // Package voice reads cached voice messages from the media database, sniffs
-// their payload, and turns native voice payloads into WAV through the
-// external native voice decoder.
+// their payload, and turns native voice payloads into WAV using the built-in
+// WebAssembly decoder (or an optional external override from $TG_VOICE_DECODER).
 package voice
 
 import (
@@ -15,6 +15,7 @@ import (
 
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
+	"github.com/xiaotianxt/tg/internal/paths"
 	"github.com/xiaotianxt/tg/internal/sqlcipher"
 )
 
@@ -105,37 +106,64 @@ func LoadRows(conn *sqlcipher.Conn, username string) ([]Row, error) {
 // SampleRate is the rate WAV output is decoded at.
 const SampleRate = 24000
 
-// Decoder runs the external native voice decoder.
+// Decoder turns native voice payloads into WAV using the built-in decoder by
+// default, or an external executable when Path is set.
 type Decoder struct {
-	// Path is the decoder executable.
+	// BuiltIn selects the embedded in-memory WebAssembly decoder.
+	BuiltIn bool
+	// Path is an optional external decoder executable ($TG_VOICE_DECODER).
 	Path string
-	// TempDir holds the short-lived native input file.
+	// TempDir holds the short-lived native input file for external decoders.
 	TempDir string
 }
 
-// ResolveDecoder finds the decoder: $TG_VOICE_DECODER, else the Homebrew
-// decoder command on PATH or a Homebrew prefix.
-func ResolveDecoder(e env.Env) (Decoder, error) {
-	p := e.Tool("TG_VOICE_DECODER", dict.NativeVoiceDecoderCommand)
-	if p == "" {
-		return Decoder{}, errors.New("no native voice decoder found. Install the Homebrew decoder or set TG_VOICE_DECODER")
+// BuiltInDecoder returns the self-contained embedded decoder.
+func BuiltInDecoder() Decoder { return Decoder{BuiltIn: true} }
+
+// Label names the active decoder for diagnostics (`tg doctor`).
+func (d Decoder) Label() string {
+	if d.BuiltIn {
+		return "built-in"
 	}
-	return Decoder{Path: p, TempDir: e.TempDir}, nil
+	return d.Path
+}
+
+// ResolveDecoder returns the built-in decoder unless $TG_VOICE_DECODER
+// explicitly requests an external executable override.
+func ResolveDecoder(e env.Env) (Decoder, error) {
+	if v := strings.TrimSpace(e.Var("TG_VOICE_DECODER")); v != "" {
+		return Decoder{Path: v, TempDir: e.TempDir}, nil
+	}
+	return BuiltInDecoder(), nil
 }
 
 // wavHeaderLen is the canonical RIFF/WAVE header size the decoder writes.
 const wavHeaderLen = 44
 
 // DecodeWAV decodes a native voice payload into a WAV file at dest,
-// replacing any earlier file. The protocol is
-// `<decoder> decode -i <in>.voice -o <dest> --sample-rate 24000 --tolerant skip --wav`,
-// and dest must then start with a complete RIFF/WAVE header. On error dest
-// may hold partial output; the caller removes it.
+// replacing any earlier file. When BuiltIn is set, decoding happens entirely
+// in memory with no temporary files. Otherwise, the external override protocol
+// `<decoder> decode -i <in>.voice -o <dest> --sample-rate 24000 --tolerant skip --wav`
+// is used.
 func (d Decoder) DecodeWAV(native []byte, dest string) error {
 	if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove previous WAV: %w", err)
 	}
-	in, err := os.CreateTemp(d.TempDir, "tg-voice-*.voice")
+	if d.BuiltIn {
+		wav, err := DecodeNativeWAV(native)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, wav, 0o644); err != nil {
+			return fmt.Errorf("write WAV: %w", err)
+		}
+		return checkWAVHeader(dest)
+	}
+	if d.Path == "" {
+		return ErrNoDecoder
+	}
+
+	in, err := paths.CreatePrivateTempFile(d.TempDir, "tg-voice-*.voice")
 	if err != nil {
 		return fmt.Errorf("create temporary native voice file: %w", err)
 	}

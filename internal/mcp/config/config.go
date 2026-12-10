@@ -173,10 +173,7 @@ func CheckPrivate(path string) error {
 		if err != nil {
 			return fmt.Errorf("Cannot stat %s: %w", p, err)
 		}
-		if mode := st.Mode().Perm(); mode&^max != 0 {
-			return fmt.Errorf("%s has mode %o; expected at most %o", p, mode, max)
-		}
-		return nil
+		return paths.CheckPrivateAccess(p, st, max)
 	}
 	if err := check(path, 0o600); err != nil {
 		return err
@@ -202,7 +199,7 @@ func WritePrivateJSON(path string, v any) error {
 		_ = os.Remove(temp)
 		return err
 	}
-	if err := os.Rename(temp, path); err != nil {
+	if err := paths.ReplaceFile(temp, path); err != nil {
 		_ = os.Remove(temp)
 		return fmt.Errorf("Cannot install %s: %w", path, err)
 	}
@@ -210,7 +207,7 @@ func WritePrivateJSON(path string, v any) error {
 }
 
 func writeNew(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := paths.CreatePrivateFile(path, 0o600)
 	if err != nil {
 		return fmt.Errorf("Cannot create %s: %w", path, err)
 	}
@@ -222,6 +219,8 @@ func writeNew(path string, data []byte) error {
 		err = cerr
 	}
 	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
 		return fmt.Errorf("Cannot write %s: %w", path, err)
 	}
 	return nil

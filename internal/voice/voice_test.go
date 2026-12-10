@@ -2,16 +2,35 @@ package voice
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/xiaotianxt/tg/internal/dict"
+	"github.com/xiaotianxt/tg/internal/env"
 )
 
 func nativeFixture() []byte { return append(slices.Clone(dict.NativeVoiceHeader), " payload"...) }
+
+// validNativeToneHex is a real 40 ms (2 x 20 ms packets, 960 samples @ 24 kHz)
+// 440 Hz sine wave encoded as a native voice stream with the 0x02 pad prefix.
+const validNativeToneHex = "02232153494c4b5f5633" +
+	"2600cb5ac39a3a77c6c7570aa198f14aa4aa45d38f634fbd214ef1d090d32d63df366aef8582a09f" +
+	"3400c19fe5949199de6e13569118ded15c6cc955bbf1366d50c58fa2c0ae99de318a1bda86dde90afc9a45918e79570e3f20b19d33cf"
+
+func validNativeTone(t *testing.T) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(validNativeToneHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
 
 func TestSniff(t *testing.T) {
 	native := nativeFixture()
@@ -42,8 +61,68 @@ func TestSniff(t *testing.T) {
 	}
 }
 
-// fakeDecoder writes an executable shell script standing in for the decoder.
+func TestBuiltInDecodeWAV(t *testing.T) {
+	raw := validNativeTone(t)
+	// Verify both the raw 0x02-prefixed stream and the unpadded payload Sniff returns.
+	snipped, ok := Sniff(raw)
+	if !ok || snipped.Format != NativeEncoded {
+		t.Fatalf("Sniff failed: %+v, %v", snipped, ok)
+	}
+	for _, input := range [][]byte{raw, snipped.Bytes} {
+		wav, err := DecodeNativeWAV(input)
+		if err != nil {
+			t.Fatalf("DecodeNativeWAV failed: %v", err)
+		}
+		// 44-byte WAV header + 960 samples * 2 bytes = 1964 bytes.
+		const wantPCMBytes = 960 * 2
+		if len(wav) != wavHeaderLen+wantPCMBytes {
+			t.Fatalf("WAV len = %d, want %d", len(wav), wavHeaderLen+wantPCMBytes)
+		}
+		if string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" || string(wav[36:40]) != "data" {
+			t.Fatalf("unexpected WAV chunk headers: %q", wav[:44])
+		}
+		if gotRate := binary.LittleEndian.Uint32(wav[24:28]); gotRate != SampleRate {
+			t.Fatalf("sample rate = %d, want %d", gotRate, SampleRate)
+		}
+		if gotDataLen := binary.LittleEndian.Uint32(wav[40:44]); gotDataLen != wantPCMBytes {
+			t.Fatalf("data chunk size = %d, want %d", gotDataLen, wantPCMBytes)
+		}
+		nonZero := false
+		for i := wavHeaderLen; i+1 < len(wav); i += 2 {
+			if int16(binary.LittleEndian.Uint16(wav[i:i+2])) != 0 {
+				nonZero = true
+				break
+			}
+		}
+		if !nonZero {
+			t.Fatal("decoded WAV PCM is all silence")
+		}
+	}
+
+	// Export through the default built-in decoder writes .wav without external tools.
+	d, err := ResolveDecoder(env.Env{})
+	if err != nil || !d.BuiltIn || d.Label() != "built-in" {
+		t.Fatalf("ResolveDecoder default = %+v, %v", d, err)
+	}
+	out := t.TempDir()
+	res, err := Export(snipped, &d, func(ext string) string { return filepath.Join(out, "tone."+ext) })
+	if err != nil || res.Outcome != WAV || filepath.Ext(res.Path) != ".wav" {
+		t.Fatalf("built-in Export = %+v, %v", res, err)
+	}
+
+	// Corrupt/non-frame bytes after the magic fail cleanly and fall back to .voice.
+	corrupt, _ := Sniff(nativeFixture())
+	res2, err := Export(corrupt, &d, func(ext string) string { return filepath.Join(out, "bad."+ext) })
+	if err != nil || res2.Outcome != Native || filepath.Ext(res2.Path) != ".voice" || res2.Reason == nil {
+		t.Fatalf("corrupt fallback Export = %+v, %v", res2, err)
+	}
+}
+
+// fakeDecoder writes an executable shell script standing in for an external override decoder.
 func fakeDecoder(t *testing.T, body string) *Decoder {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake decoder uses /bin/sh")
+	}
 	dir := t.TempDir()
 	p := filepath.Join(dir, dict.NativeVoiceDecoderCommand)
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
@@ -52,7 +131,7 @@ func fakeDecoder(t *testing.T, body string) *Decoder {
 	return &Decoder{Path: p, TempDir: dir}
 }
 
-// Scripts parse -o like the real decoder and check the protocol.
+// Scripts parse -o like the external decoder and check the protocol.
 const (
 	parseArgs = `[ "$1" = decode ] || exit 2
 out=''; wav=0; rate=''; tolerant=''; in=''

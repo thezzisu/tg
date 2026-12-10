@@ -8,32 +8,26 @@ import (
 )
 
 func knownIn(t *testing.T) func(string) bool {
-	root := newRoot(env.Env{Getenv: func(string) string { return "" }, StateDir: t.TempDir()})
-	return func(name string) bool {
-		for _, c := range root.Commands() {
-			if c.Name() == name {
-				return true
-			}
-		}
-		return false
-	}
+	root, _ := newRoot(env.Env{Getenv: func(string) string { return "" }, StateDir: t.TempDir()})
+	return func(name string) bool { return isKnownCommand(root, name) }
 }
 
 func TestRewriteArgs(t *testing.T) {
 	known := knownIn(t)
 	cases := []struct{ in, want []string }{
 		{[]string{"tg", "张三", "--limit", "20"}, []string{"tg", "messages", "张三", "--limit", "20"}},
+		{[]string{"tg", "--json", "张三", "--limit", "20"}, []string{"tg", "--json", "messages", "张三", "--limit", "20"}},
 		{[]string{"tg", "--help"}, []string{"tg", "--help"}},
 		{[]string{"tg", "help", "messages"}, []string{"tg", "help", "messages"}},
 		{[]string{"tg"}, []string{"tg"}},
 	}
 	for _, c := range cases {
 		if got := rewriteArgs(c.in, known); !slices.Equal(got, c.want) {
-			t.Errorf("rewriteArgs(%q) = %q", c.in, got)
+			t.Errorf("rewriteArgs(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
 	for _, name := range []string{"keys", "sessions", "unread", "members", "messages", "search", "query",
-		"export", "doctor", "media", "mcp", "skill", "completions"} {
+		"export", "doctor", "media", "mcp", "skills", "skill", "completions"} {
 		if !known(name) {
 			t.Errorf("%s is not registered", name)
 		}

@@ -1,0 +1,39 @@
+--- sqlite3.c
++++ sqlite3.c
+@@ -109826,7 +109826,7 @@
+   #else
+     static void (*const sqlcipher_fini_func)(void) __attribute__((used, section("__DATA,__mod_term_func"))) = sqlcipher_fini;
+   #endif
+-#else
++#elif !defined(__wasm__)
+ static void (*const sqlcipher_fini_func)(void) __attribute__((used, section(".fini_array"))) = sqlcipher_fini;
+ #endif
+ 
+@@ -111431,6 +111431,10 @@
+ }
+ 
+ static int sqlcipher_codec_ctx_migrate(codec_ctx *ctx) {
++#ifdef __wasm__
++  /* In-place migration uses libc rename outside the Go VFS. */
++  return SQLITE_ERROR;
++#else
+   int i, pass_sz, keyspec_sz, nRes, user_version, rc, rc_cleanup, oflags;
+   Db *pDb = 0;
+   sqlite3 *db = ctx->pBt->db;
+@@ -111656,6 +111660,7 @@
+ #endif
+ 
+   return rc;
++#endif
+ }
+ 
+ static int sqlcipher_codec_add_random(codec_ctx *ctx, const char *zRight, int random_sz){
+@@ -111742,7 +111747,7 @@
+ #endif
+ 
+ static int sqlcipher_cipher_profile(sqlite3 *db, const char *destination){
+-#if defined(SQLITE_OMIT_TRACE)
++#if defined(SQLITE_OMIT_TRACE) || defined(SQLCIPHER_OMIT_PROFILE)
+   return SQLITE_ERROR;
+ #else
+   FILE *f = NULL;

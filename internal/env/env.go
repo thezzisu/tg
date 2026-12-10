@@ -33,7 +33,7 @@ type Env struct {
 
 // FromProcess reads the real process environment.
 func FromProcess() Env {
-	home := os.Getenv("HOME")
+	home, _ := os.UserHomeDir()
 	userHome := home
 	if name := os.Getenv("SUDO_USER"); name != "" {
 		if u, err := user.Lookup(name); err == nil && u.HomeDir != "" {
@@ -51,10 +51,18 @@ func FromProcess() Env {
 	}
 }
 
+// Var reads an environment variable, returning "" when Getenv is nil.
+func (e Env) Var(name string) string {
+	if e.Getenv == nil {
+		return ""
+	}
+	return e.Getenv(name)
+}
+
 // Tool finds an external tool: the override variable when set, else
 // paths.FindTool(name). It returns "" when neither exists.
 func (e Env) Tool(overrideVar, name string) string {
-	if v := e.Getenv(overrideVar); v != "" {
+	if v := e.Var(overrideVar); v != "" {
 		return v
 	}
 	return paths.FindTool(name)

@@ -10,12 +10,20 @@ import (
 
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
+	"github.com/xiaotianxt/tg/internal/paths"
 )
 
 // FindBase returns the account directory that holds the media cache: the
 // first account directory with `Message/MessageTemp` (3.x) or `msg` (4.x).
 // It reports false when none exists.
 func FindBase(e env.Env) (string, bool) {
+	for _, dbStorage := range paths.FindDBStorageDirs(e.UserHome) {
+		for account, depth := filepath.Dir(dbStorage), 0; depth < 2; account, depth = filepath.Dir(account), depth+1 {
+			if paths.AccountID(account) != "" && hasMediaStorage(account) {
+				return account, true
+			}
+		}
+	}
 	for _, root := range dict.AccountFilesCandidateDirs(e.UserHome) {
 		entries, err := os.ReadDir(root)
 		if err != nil {
@@ -26,12 +34,18 @@ func FindBase(e env.Env) (string, bool) {
 			if !isDir(account) {
 				continue
 			}
-			if isDir(filepath.Join(account, "Message/MessageTemp")) || isDir(filepath.Join(account, "msg")) {
+			if hasMediaStorage(account) {
 				return account, true
 			}
 		}
 	}
 	return "", false
+}
+
+func hasMediaStorage(account string) bool {
+	return isDir(filepath.Join(account, "Message/MessageTemp")) ||
+		isDir(filepath.Join(account, "msg")) ||
+		isDir(filepath.Join(account, "FileStorage"))
 }
 
 // FindCachedSticker finds `cache/<month>/Emoticon/<md5[:2]>/<md5>` under
@@ -41,17 +55,57 @@ func FindCachedSticker(base, md5 string) (string, bool) {
 	if len(md5) < 2 {
 		return "", false
 	}
-	months, err := os.ReadDir(filepath.Join(base, "cache"))
-	if err != nil {
-		return "", false
+	legacyCache := filepath.Join(base, "cache")
+	months, err := os.ReadDir(legacyCache)
+	if err == nil {
+		for _, month := range months {
+			candidate := filepath.Join(legacyCache, month.Name(), "Emoticon", md5[:2], md5)
+			if isFile(candidate) {
+				return candidate, true
+			}
+		}
 	}
-	for _, month := range months {
-		p := filepath.Join(base, "cache", month.Name(), "Emoticon", md5[:2], md5)
-		if isFile(p) {
-			return p, true
+	for _, root := range []string{
+		filepath.Join(base, "FileStorage", "General", "Data", "EmotionIcon"),
+		filepath.Join(base, "FileStorage", "Fav", "Data"),
+		filepath.Join(base, "FileStorage", "Fav", "Thumb"),
+	} {
+		if candidate, ok := findStickerAtKnownPath(root, md5); ok {
+			return candidate, true
 		}
 	}
 	return "", false
+}
+
+func findStickerAtKnownPath(root, md5 string) (string, bool) {
+	for _, candidate := range stickerPathsAtRoot(root, md5) {
+		if isFile(candidate) {
+			return candidate, true
+		}
+	}
+	children, err := os.ReadDir(root)
+	if err != nil {
+		return "", false
+	}
+	for _, child := range children {
+		if !child.IsDir() {
+			continue
+		}
+		for _, candidate := range stickerPathsAtRoot(filepath.Join(root, child.Name()), md5) {
+			if isFile(candidate) {
+				return candidate, true
+			}
+		}
+	}
+	return "", false
+}
+
+func stickerPathsAtRoot(root, md5 string) []string {
+	return []string{
+		filepath.Join(root, "Emoticon", md5[:2], md5),
+		filepath.Join(root, md5[:2], md5),
+		filepath.Join(root, md5),
+	}
 }
 
 // ExportKind is the outcome of exporting one cached file.

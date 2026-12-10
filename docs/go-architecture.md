@@ -23,14 +23,15 @@ above it.
 | `internal/resolve` | session resolution (exact id, fuzzy name scoring), sender filter, self detection |
 | `internal/contacts` | contact rows, display-name modes, group rosters and nicknames (ext_buffer), friend evidence |
 | `internal/msgdb` | message table naming (`Msg_` + md5), schema probe, Name2Id, shard iteration (chat shards `message_N.db`, official-account shards `biz_message_N.db`), **the single raw-row reader** used by history, query and export |
-| `internal/voice` | native voice payload sniffing and the decoder protocol |
-| `internal/media` | media base discovery, export media index, per-id image cache, kvcomm media keys, V2 decrypt, sticker decrypt, ffmpeg conversion |
-| `internal/capture` | the `keys` flow as an explicit state machine; dtrace probe + capture orchestration, with an LLDB fallback (macOS), kernel uprobe + ELF hook locator + process identity (Linux) |
+| `internal/skills` | bundled two-tier agent skills (`skills/` discovery stub + `skill-data/` runtime guides and references), YAML frontmatter parsing, `--ref` resolution, local install |
+| `internal/voice` | native voice payload sniffing and embedded WebAssembly WAV decoding (`TG_VOICE_DECODER` override optional) |
+| `internal/media` | media base discovery, export media index, per-id image cache, kvcomm media keys, V2 decrypt, sticker decrypt, pure-Go HEVC (`tggf`) to JPEG conversion (`TG_FFMPEG` override optional) |
+| `internal/capture` | the `keys` flow as an explicit state machine; dtrace probe + capture orchestration, with an LLDB fallback (macOS), kernel uprobe + ELF hook locator + process identity (Linux), hardware breakpoint (`DR0`) + PE hook locator + process/module identity (Windows) |
 | `internal/keys` | all_keys.json read/write (atomic, 0600), page-1 HMAC check, PBKDF2 derivation grouped by salt, key_material.bin |
 | `internal/decode` | **pure**: message types, byte-level XML scanning, protobuf wire reader, packed_info, decompression, `Decode(Raw, Ctx)`, media classification |
 | `internal/tgtime` | pure time parsing (`Parse(s, now, loc)`), buckets, local formatting |
-| `internal/store` | catalog of source databases, key decoding, read-only SQLCipher open, per-command snapshot clones |
-| `internal/sqlcipher` | cgo binding to the vendored SQLCipher amalgamation and the FTS tokenizer alias |
+| `internal/store` | catalog of source databases, key decoding, read-only SQLCipher open, per-command encrypted snapshots |
+| `internal/sqlcipher` | Go wrapper over an embedded SQLCipher WASM module and the FTS tokenizer alias |
 | `internal/env`, `internal/paths`, `internal/dict`, `internal/par`, `internal/logx`, `internal/strsearch` | process environment, path discovery, masked upstream names, ordered parallel map, stderr logging, substring search anchored on the needle's rarest byte (XML and CJK needles make `strings.Index` verify a false anchor at most positions) |
 
 ## Rules
@@ -108,6 +109,33 @@ dedicated trace instance scoped to the client process set (`set_event_pid` +
 state machine (`captureState`) whose cleanup removes the event, the probe
 definition and the instance on every exit — success, timeout, Ctrl-C or error —
 so no uprobe is ever left registered.
+
+## Windows key capture
+
+`keys login` on Windows x86_64 locates the running desktop client process owned
+by the current user and its loaded database engine DLL
+(`internal/capture/process_windows.go`), then resolves the cipher-configuration
+hook RVA from the PE's `.rdata`, `.text`, `.data`, and `.pdata`
+(`RUNTIME_FUNCTION` + chained `UNW_FLAG_CHAININFO`) sections with Go's
+`debug/pe` (`internal/capture/pe_hooks.go`).
+
+At attach time (`internal/capture/debug_windows_amd64.go`), tg pins its goroutine
+to one OS thread, verifies the 16-byte code fingerprint in live memory with
+`ReadProcessMemory`, attaches via `DebugActiveProcess` with
+`DebugSetProcessKillOnExit(FALSE)`, and arms a `DR0` hardware execution
+breakpoint across existing and newly created client threads — never writing to
+target memory or modifying `.text`. On a `STATUS_SINGLE_STEP` hit at the hook,
+tg reads the `UnsafeData` buffer pointer and length (`[RDX+0x08]`, `[RDX+0x10]`),
+resumes the thread immediately via `EFLAGS.RF`, validates the 32-byte account
+material against local SQLCipher 4 database pages, clears `DR0`/`DR6`/`DR7`, and
+detaches with `DebugActiveProcessStop`.
+
+Logout exits the Windows client, often after it has already spawned its
+replacement. That exit is not a capture failure: tg keeps waiting until the
+timeout, continues each new debuggee's initial breakpoint so the replacement is
+not killed, and arms `DR0` again when the engine DLL loads there (or, if the
+user starts the client themselves, by attaching to that new process). tg does
+not relaunch the client.
 
 ## Tests
 

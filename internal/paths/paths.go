@@ -6,9 +6,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/xiaotianxt/tg/internal/dict"
@@ -19,7 +20,7 @@ func StateDir() string {
 	if v := os.Getenv("TG_HOME"); v != "" {
 		return v
 	}
-	if home := os.Getenv("HOME"); home != "" {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		return filepath.Join(home, ".tg")
 	}
 	return ".tg"
@@ -44,6 +45,9 @@ func KeyRecoveryCommand(dbDir, keysPath string) string {
 }
 
 func shellQuote(s string) string {
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
@@ -59,19 +63,22 @@ func FindDBStorageDir(home string) string {
 
 // FindDBStorageDirs returns every db_storage directory under the client's
 // account directories, most recently active first. Activity is ranked by the
-// mtime of each account's session database, the file the client rewrites on
-// login and on incoming messages, so the account currently signed into sorts
-// ahead of dormant ones; ties and unreadable files fall back to the discovery
-// order. A single-account machine returns one entry, so callers that take the
-// first keep their previous behavior.
+// mtime of each account's session database, so the account currently signed
+// into sorts ahead of dormant ones. On Windows the same activity ordering uses
+// the session database's last-write time; ties and unreadable files preserve
+// discovery order.
 func FindDBStorageDirs(home string) []string {
 	var dirs []string
 	seen := map[string]bool{}
 	add := func(p string) {
-		if seen[p] || !isDir(p) {
+		key := p
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(filepath.Clean(p))
+		}
+		if seen[key] || !isDir(p) {
 			return
 		}
-		seen[p] = true
+		seen[key] = true
 		dirs = append(dirs, p)
 	}
 	for _, root := range dict.AccountFilesCandidateDirs(home) {
@@ -159,6 +166,13 @@ var homebrewBinDirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/home/lin
 // launchd or systemd get a minimal PATH without the Homebrew prefix, so after
 // PATH this checks the prefix tg was installed into, then default prefixes.
 func FindTool(name string) string {
+	if runtime.GOOS == "windows" {
+		p, err := exec.LookPath(name)
+		if err == nil {
+			return p
+		}
+		return ""
+	}
 	dirs := filepath.SplitList(os.Getenv("PATH"))
 	if own := ownHomebrewBinDir(); own != "" {
 		dirs = append(dirs, own)
@@ -200,12 +214,9 @@ func EnsurePrivateDir(path string) error {
 	if path == "" {
 		return nil
 	}
-	err := os.Mkdir(path, 0o700)
+	err := createPrivateDir(path)
 	switch {
 	case err == nil:
-		if err := os.Chmod(path, 0o700); err != nil {
-			return err
-		}
 		return RestoreInvokingUserOwnership(path)
 	case errors.Is(err, fs.ErrExist):
 		// Mkdir found an existing entry. Accept it when it is, or points at, a
@@ -232,11 +243,3 @@ func EnsurePrivateDir(path string) error {
 
 // RestoreInvokingUserOwnership chowns path to SUDO_UID/SUDO_GID when tg runs
 // under sudo, so files it creates stay readable by the user.
-func RestoreInvokingUserOwnership(path string) error {
-	uid, err1 := strconv.Atoi(os.Getenv("SUDO_UID"))
-	gid, err2 := strconv.Atoi(os.Getenv("SUDO_GID"))
-	if err1 != nil || err2 != nil {
-		return nil
-	}
-	return os.Chown(path, uid, gid)
-}

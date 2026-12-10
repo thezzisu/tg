@@ -9,13 +9,14 @@ import (
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/media"
+	"github.com/xiaotianxt/tg/internal/render"
 	"github.com/xiaotianxt/tg/internal/resolve"
 )
 
 // runMedia saves each cached image id of one chat and prints one line per
-// id. Every id is attempted; the command fails when any could not be saved.
-func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, output string) error {
-	// Ids reach file paths, so they are checked before anything is opened.
+// id (or structured JSON with --json). Every id is attempted; the command
+// fails when any could not be saved.
+func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, output string, jsonMode bool) error {
 	ids := make([]string, len(rawIDs))
 	for i, raw := range rawIDs {
 		id, err := media.ParseMediaID(raw)
@@ -42,25 +43,45 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 		dir = media.DefaultOutputDir(e)
 	}
 
-	w := bufio.NewWriter(os.Stdout)
+	items := make([]map[string]any, len(ids))
+	bw := bufio.NewWriter(os.Stdout)
 	unavailable := 0
-	for _, id := range ids {
+	for i, id := range ids {
 		img, err := cache.Load(id, media.Original)
 		path := ""
 		if err == nil {
 			path, err = media.WritePrivate(dir, id, img)
 		}
 		if err != nil {
-			fmt.Fprintf(w, "%s  unavailable: %v\n", id, err)
 			unavailable++
+			if jsonMode {
+				items[i] = map[string]any{"id": id, "saved": false, "error": err.Error()}
+			} else {
+				fmt.Fprintf(bw, "%s  unavailable: %v\n", id, err)
+			}
 			continue
 		}
-		fmt.Fprintf(w, "%s  %s  %s  %s\n", id, img.Variant, decode.FormatFileSize(uint64(len(img.Data))), path)
+		size := decode.FormatFileSize(uint64(len(img.Data)))
+		if jsonMode {
+			items[i] = map[string]any{"id": id, "saved": true, "variant": img.Variant, "bytes": len(img.Data), "size": size, "path": path}
+			continue
+		}
+		fmt.Fprintf(bw, "%s  %s  %s  %s\n", id, img.Variant, size, path)
 		if img.Variant == "thumbnail" {
-			fmt.Fprintln(w, dict.RenderAppNames("  only the thumbnail is cached; open the image in Telegram to download it, then retry"))
+			fmt.Fprintln(bw, dict.RenderAppNames("  only the thumbnail is cached; open the image in Telegram to download it, then retry"))
 		}
 	}
-	if err := w.Flush(); err != nil {
+	if jsonMode {
+		payload := map[string]any{"session": ref.Username, "items": items}
+		if unavailable > 0 {
+			payload["unavailable"] = unavailable
+			payload["error"] = fmt.Sprintf("%d of %d media ids could not be saved", unavailable, len(ids))
+			_ = render.WriteJSON(os.Stdout, payload)
+			return errSilentExit
+		}
+		return render.WriteJSON(os.Stdout, payload)
+	}
+	if err := bw.Flush(); err != nil {
 		return fmt.Errorf("Write output: %w", err)
 	}
 	if unavailable > 0 {

@@ -40,7 +40,7 @@ func FindKeys(e env.Env, base string, samples []string) (Keys, error) {
 	if account == "" {
 		return Keys{}, fmt.Errorf("cannot determine clean account id from path: %s", base)
 	}
-	candidates := dict.KVCommCandidateDirs(e.UserHome)
+	candidates := dict.KVCommCandidateDirsForAccount(e.UserHome, base)
 	for _, dir := range candidates {
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
 			return SelectKeys(dir, account, samples)

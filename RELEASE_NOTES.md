@@ -1,20 +1,10 @@
-## macOS key capture is now one command
+## Cross-platform self-contained CLI and version-matched agent skills
 
-Setting up key capture on macOS used to be a manual sequence: quit the client,
-ad-hoc re-sign the app, reopen it, then run a long `keys` command. `tg keys
-login` now does all of that itself.
-
-- `tg keys login` locates the app bundle, ad-hoc re-signs it only when it is not
-  already signed that way, and — when that re-sign applies to a running client —
-  stops it and relaunches it as the invoking user so dtrace can attach. A client
-  that is already prepared is left in place and attached to directly.
-- The only manual step left is the log-out/log-in that triggers the key
-  derivation; the command waits for it with the probe attached.
-- The method can be given as an argument: `tg keys login`, `tg keys auto`,
-  `tg keys lldb-login`. `--method` still works. `--timeout` is no longer needed
-  for login — it already defaults to 180 seconds.
-- The LLDB fallback (`tg keys lldb-login`) is unchanged: it does not
-  auto-restart the app, so re-sign and reopen it yourself first.
-
-Linux is unchanged: `tg keys login` captures through a kernel uprobe against the
-already-running client.
+- **Windows x86_64 support**: `tg` now builds and runs natively on Windows x86_64 (`CGO_ENABLED=0`), including `%APPDATA%` and `Documents` storage auto-detection, private snapshot copies, and zero-modification `DR0` hardware-breakpoint `tg keys login` capture that stays armed across client logout restarts.
+- **Zero external runtime dependencies**:
+  - Embedded SQLCipher WebAssembly engine (`CGO_ENABLED=0`) with no system SQLite, SQLCipher, or OpenSSL dependency.
+  - Pure-Go HEVC (`tggf`) image and sticker decoding to JPEG, eliminating the external `ffmpeg` requirement.
+  - Embedded WebAssembly native voice decoding to 24 kHz WAV in memory, eliminating external voice decoder installation.
+- **Agent-aligned CLI and skills**:
+  - `tg skills` (`list`, `get [--ref|--full|--all]`, `path`, `install [--dir|--stub]`, plus `npx skills add xiaotianxt/tg` discovery stub) serves version-matched workflows and references directly from the binary.
+  - Global `--json` (`TG_JSON=1`) structured output across commands, `tg mcp call <tool> [<json>|-]` for one-shot MCP tool invocation, and native `fish`, `zsh`, `bash`, and `powershell` completions.

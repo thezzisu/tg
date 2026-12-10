@@ -70,8 +70,9 @@ type dirSpec struct {
 
 // LoadIndex scans the media directories of sessionID for categories: 3.x
 // `Message/MessageTemp/<session>/<category>`, 4.x `msg/attach/*/*/Img` for
-// images, `msg/file` and `msg/attach/<md5(session)>/**/F` for files, and
-// `msg/video/*` for videos. Missing directories are skipped.
+// images, `msg/file` and `msg/attach/<md5(session)>/**/F` for files,
+// `msg/video/*` for videos, and the Windows 4.x `FileStorage` trees. Missing
+// directories are skipped.
 func LoadIndex(base, sessionID string, categories []Category, jobs int) *Index {
 	jobs = par.Jobs(jobs, 8)
 	dirs := discoverMediaDirs(base, sessionID, categories, jobs)
@@ -242,6 +243,9 @@ func discoverMediaDirs(base, sessionID string, categories []Category, jobs int) 
 			}
 		}
 	}
+	if isDir(filepath.Join(base, "FileStorage")) {
+		appendFileStorageDirs(base, sessionID, categories, &dirs)
+	}
 	slices.SortFunc(dirs, func(a, b dirSpec) int {
 		if c := strings.Compare(a.path, b.path); c != 0 {
 			return c
@@ -249,6 +253,67 @@ func discoverMediaDirs(base, sessionID string, categories []Category, jobs int) 
 		return strings.Compare(string(a.category), string(b.category))
 	})
 	return slices.Compact(dirs)
+}
+
+func appendFileStorageDirs(base, sessionID string, categories []Category, dirs *[]dirSpec) {
+	fileStorage := filepath.Join(base, "FileStorage")
+	msgAttach := filepath.Join(fileStorage, "MsgAttach", md5Hex(sessionID))
+	if slices.Contains(categories, Image) {
+		appendMediaMonthDirs(filepath.Join(fileStorage, "Image"), Image, []string{"Thumb"}, dirs)
+		walkNamedMediaDirs(msgAttach, []string{"Image", "Img"}, Image, true, dirs)
+	}
+	if slices.Contains(categories, Video) {
+		appendMediaMonthDirs(filepath.Join(fileStorage, "Video"), Video, nil, dirs)
+		walkNamedMediaDirs(msgAttach, []string{"Video"}, Video, false, dirs)
+	}
+	if slices.Contains(categories, File) {
+		appendMediaMonthDirs(filepath.Join(fileStorage, "File"), File, nil, dirs)
+		walkNamedMediaDirs(msgAttach, []string{"File", "F"}, File, false, dirs)
+	}
+}
+
+func appendMediaMonthDirs(root string, category Category, excluded []string, dirs *[]dirSpec) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || hasDirectoryName(entry.Name(), excluded) {
+			continue
+		}
+		*dirs = append(*dirs, dirSpec{filepath.Join(root, entry.Name()), category})
+	}
+}
+
+func walkNamedMediaDirs(root string, names []string, category Category, excludeThumbnails bool, dirs *[]dirSpec) {
+	if !isDir(root) {
+		return
+	}
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if entry != nil && entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if path == root || !entry.IsDir() || !hasDirectoryName(entry.Name(), names) {
+			return nil
+		}
+		if excludeThumbnails && strings.EqualFold(filepath.Base(filepath.Dir(path)), "Thumb") {
+			return filepath.SkipDir
+		}
+		*dirs = append(*dirs, dirSpec{path, category})
+		return filepath.SkipDir
+	})
+}
+
+func hasDirectoryName(name string, candidates []string) bool {
+	for _, candidate := range candidates {
+		if strings.EqualFold(name, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // discoverAttachImageDirs lists `<chat>/<month>/Img` for every chat without

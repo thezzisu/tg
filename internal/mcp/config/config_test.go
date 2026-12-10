@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,6 +85,9 @@ func TestReadFillsPolicyDefaultsAndRejectsUnknownFields(t *testing.T) {
 }
 
 func TestPrivateFilesRejectLooseModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are POSIX; Windows ACLs are covered in internal/paths")
+	}
 	dir := filepath.Join(t.TempDir(), "mcp")
 	path := ConfigPath(dir)
 	if err := WritePrivateJSON(path, validConfig()); err != nil {

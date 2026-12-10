@@ -1,72 +1,25 @@
-// Package sqlcipher is a minimal cgo binding to the vendored SQLCipher
-// amalgamation. It exposes only what tg needs: open a keyed database, run
-// prepared statements, and alias the upstream FTS tokenizer. A Conn is not
-// safe for concurrent use; open one per goroutine.
+// Package sqlcipher wraps the SQLCipher module embedded in tg.
+// A Conn is used by one goroutine at a time.
 package sqlcipher
 
-/*
-#cgo CFLAGS: -DSQLITE_HAS_CODEC -DSQLITE_TEMP_STORE=2 -DSQLITE_THREADSAFE=2
-#cgo CFLAGS: -DSQLITE_ENABLE_FTS5 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_LOAD_EXTENSION
-#cgo CFLAGS: -DSQLITE_DQS=0 -DHAVE_USLEEP=1 -DHAVE_STDINT_H=1
-#cgo CFLAGS: -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown
-#cgo CFLAGS: -O2 -Wno-deprecated-declarations
-#cgo darwin CFLAGS: -DSQLCIPHER_CRYPTO_CC
-#cgo darwin LDFLAGS: -framework Security -framework CoreFoundation
-#cgo linux CFLAGS: -DSQLCIPHER_CRYPTO_OPENSSL
-#cgo linux LDFLAGS: -Wl,-Bstatic -lcrypto -Wl,-Bdynamic -ldl -lpthread -lm
-
-#include <stdlib.h>
-#include "sqlite3.h"
-
-int tg_register_tokenizer(sqlite3 *db);
-
-static int tg_bind_text(sqlite3_stmt *s, int i, _GoString_ v) {
-	// An empty Go string has a nil data pointer, which SQLite binds as NULL.
-	const char *p = _GoStringLen(v) > 0 ? _GoStringPtr(v) : "";
-	return sqlite3_bind_text(s, i, p, (int)_GoStringLen(v), SQLITE_TRANSIENT);
-}
-typedef struct {
-	int type;
-	int n;
-	sqlite3_int64 i;
-	const void *p;
-} tg_value;
-
-// tg_row reads n columns of the current row, so a row costs one cgo call
-// instead of two or three per column.
-static void tg_row(sqlite3_stmt *s, tg_value *out, int n) {
-	for (int c = 0; c < n; c++) {
-		tg_value *v = &out[c];
-		v->type = sqlite3_column_type(s, c);
-		v->n = 0;
-		v->i = 0;
-		v->p = 0;
-		switch (v->type) {
-		case SQLITE_INTEGER:
-			v->i = sqlite3_column_int64(s, c);
-			break;
-		case SQLITE_TEXT:
-			v->p = sqlite3_column_text(s, c);
-			v->n = sqlite3_column_bytes(s, c);
-			break;
-		case SQLITE_BLOB:
-			v->p = sqlite3_column_blob(s, c);
-			v->n = sqlite3_column_bytes(s, c);
-			break;
-		}
-	}
-}
-static int tg_bind_blob(sqlite3_stmt *s, int i, const void *p, int n) {
-	return sqlite3_bind_blob(s, i, p, n, SQLITE_TRANSIENT);
-}
-*/
-import "C"
-
 import (
+	"bytes"
+	"context"
+	_ "embed"
 	"errors"
 	"fmt"
-	"unsafe"
+	"strings"
+	"sync/atomic"
+
+	sqlite3 "github.com/ncruces/go-sqlite3"
 )
+
+//go:embed wasm/sqlcipher.wasm
+var binary []byte
+
+func init() {
+	sqlite3.Binary = binary
+}
 
 // Error is a SQLite result code with the connection's message.
 type Error struct {
@@ -86,23 +39,9 @@ func (e *Error) Error() string {
 
 // Result codes callers branch on.
 const (
-	codeOK      = 0
-	codeRow     = 100
-	codeDone    = 101
-	CodeNotADB  = 26
-	CodeCorrupt = 11
+	CodeNotADB  = int(sqlite3.NOTADB)
+	CodeCorrupt = int(sqlite3.CORRUPT)
 )
-
-// SQLite marks itself initialized before it runs SQLCipher's setup
-// (SQLITE_EXTRA_INIT), so a thread whose first open overlaps another
-// thread's initialization can key a connection before SQLCipher is ready and
-// fail with "sqlcipher not initialized". Initializing here, before any
-// goroutine can open a database, closes that window.
-func init() {
-	if rc := C.sqlite3_initialize(); rc != codeOK {
-		panic(fmt.Sprintf("sqlcipher: sqlite3_initialize failed (SQLite code %d)", rc))
-	}
-}
 
 // IsCode reports whether err is a SQLite error with the given primary code.
 func IsCode(err error, code int) bool {
@@ -110,9 +49,27 @@ func IsCode(err error, code int) bool {
 	return errors.As(err, &e) && e.Code&0xff == code
 }
 
+// interruptContext lets Interrupt signal the currently running operation
+// without accessing the WASM instance from another goroutine.
+type interruptContext struct {
+	context.Context
+	epoch   atomic.Uint64
+	current uint64
+}
+
+func (c *interruptContext) Err() error {
+	if c.current != c.epoch.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
 // Conn is one open SQLite connection.
 type Conn struct {
-	db *C.sqlite3
+	db        *sqlite3.Conn
+	interrupt interruptContext
+	stmts     int
+	closing   bool
 }
 
 // OpenOptions selects how a database is opened.
@@ -127,93 +84,84 @@ type OpenOptions struct {
 // Open opens path. With a key it applies SQLCipher 4 defaults before any
 // schema read, so a wrong key surfaces on the first query as CodeNotADB.
 func Open(path string, opts OpenOptions) (*Conn, error) {
-	flags := C.int(C.SQLITE_OPEN_NOMUTEX | C.SQLITE_OPEN_URI)
+	flags := sqlite3.OPEN_NOMUTEX | sqlite3.OPEN_URI
 	if opts.ReadOnly {
-		flags |= C.SQLITE_OPEN_READONLY
+		flags |= sqlite3.OPEN_READONLY
 	} else {
-		flags |= C.SQLITE_OPEN_READWRITE | C.SQLITE_OPEN_CREATE
+		flags |= sqlite3.OPEN_READWRITE | sqlite3.OPEN_CREATE
 	}
-	cpath := C.CString(path)
-	defer C.free(unsafe.Pointer(cpath))
-	var db *C.sqlite3
-	if rc := C.sqlite3_open_v2(cpath, &db, flags, nil); rc != codeOK {
-		err := connError(db, rc, "open "+path)
-		C.sqlite3_close_v2(db)
-		return nil, err
+	db, err := sqlite3.OpenFlags(path, flags)
+	if err != nil {
+		return nil, wrapError("open "+path, err)
 	}
 	c := &Conn{db: db}
-	if len(opts.Key) > 0 {
-		rc := C.sqlite3_key(db, unsafe.Pointer(&opts.Key[0]), C.int(len(opts.Key)))
-		if rc != codeOK {
-			c.Close()
-			return nil, &Error{Code: int(rc), Msg: "configure database key"}
-		}
-		if err := c.Exec("PRAGMA cipher_compatibility = 4"); err != nil {
-			c.Close()
-			return nil, err
-		}
-	}
-	pragmas := "PRAGMA temp_store = MEMORY"
-	if opts.ReadOnly {
-		pragmas += "; PRAGMA query_only = true"
-	}
-	if err := c.Exec(pragmas); err != nil {
+	c.interrupt.Context = context.Background()
+	db.SetInterrupt(&c.interrupt)
+	if err := c.configure(opts); err != nil {
 		c.Close()
 		return nil, err
 	}
 	return c, nil
 }
 
+func (c *Conn) configure(opts OpenOptions) error {
+	if len(opts.Key) > 0 {
+		if err := c.Exec("PRAGMA key = " + sqlite3.Quote(string(opts.Key))); err != nil {
+			return err
+		}
+		if err := c.Exec("PRAGMA cipher_compatibility = 4"); err != nil {
+			return err
+		}
+	}
+	pragmas := "PRAGMA temp_store = MEMORY"
+	if opts.ReadOnly {
+		pragmas += "; PRAGMA query_only = true"
+	}
+	return c.Exec(pragmas)
+}
+
 // Close releases the connection. Unfinalized statements keep it alive until
 // they are finalized.
 func (c *Conn) Close() error {
-	if c.db == nil {
-		return nil
-	}
-	rc := C.sqlite3_close_v2(c.db)
-	c.db = nil
-	if rc != codeOK {
-		return &Error{Code: int(rc), Msg: "close database"}
+	c.closing = true
+	if c.stmts == 0 {
+		return wrapError("close database", c.db.Close())
 	}
 	return nil
 }
 
 // Interrupt aborts the statement running on c from another goroutine.
-func (c *Conn) Interrupt() { C.sqlite3_interrupt(c.db) }
+func (c *Conn) Interrupt() { c.interrupt.epoch.Add(1) }
 
 // Exec runs one or more statements that return no rows.
 func (c *Conn) Exec(sql string) error {
-	csql := C.CString(sql)
-	defer C.free(unsafe.Pointer(csql))
-	if rc := C.sqlite3_exec(c.db, csql, nil, nil, nil); rc != codeOK {
-		return connError(c.db, rc, "exec")
-	}
-	return nil
+	c.interrupt.current = c.interrupt.epoch.Load()
+	return wrapError("exec", c.db.Exec(sql))
 }
 
 // RegisterCompatibleTokenizer registers the upstream FTS tokenizer name as an
 // alias of unicode61 so FTS5 MATCH works on upstream tables.
 func (c *Conn) RegisterCompatibleTokenizer() error {
-	if rc := C.tg_register_tokenizer(c.db); rc != codeOK {
-		return connError(c.db, rc, "register compatible FTS tokenizer")
-	}
-	return nil
+	return c.Exec("SELECT tg_register_tokenizer()")
 }
 
 // Stmt is a prepared statement.
 type Stmt struct {
 	conn *Conn
-	s    *C.sqlite3_stmt
+	s    *sqlite3.Stmt
 }
 
 // Prepare compiles one statement.
 func (c *Conn) Prepare(sql string) (*Stmt, error) {
-	csql := C.CString(sql)
-	defer C.free(unsafe.Pointer(csql))
-	var s *C.sqlite3_stmt
-	if rc := C.sqlite3_prepare_v2(c.db, csql, -1, &s, nil); rc != codeOK {
-		return nil, connError(c.db, rc, "prepare")
+	c.interrupt.current = c.interrupt.epoch.Load()
+	s, _, err := c.db.Prepare(sql)
+	if err != nil {
+		return nil, wrapError("prepare", err)
 	}
+	if s == nil {
+		return nil, wrapError("prepare", sqlite3.MISUSE)
+	}
+	c.stmts++
 	return &Stmt{conn: c, s: s}, nil
 }
 
@@ -221,136 +169,127 @@ func (c *Conn) Prepare(sql string) (*Stmt, error) {
 // string, []byte, bool.
 func (st *Stmt) Bind(args ...any) error {
 	for i, arg := range args {
-		idx := C.int(i + 1)
-		var rc C.int
+		idx := i + 1
+		var err error
 		switch v := arg.(type) {
 		case nil:
-			rc = C.sqlite3_bind_null(st.s, idx)
+			err = st.s.BindNull(idx)
 		case int:
-			rc = C.sqlite3_bind_int64(st.s, idx, C.sqlite3_int64(v))
+			err = st.s.BindInt(idx, v)
 		case int64:
-			rc = C.sqlite3_bind_int64(st.s, idx, C.sqlite3_int64(v))
+			err = st.s.BindInt64(idx, v)
 		case bool:
-			b := 0
-			if v {
-				b = 1
-			}
-			rc = C.sqlite3_bind_int64(st.s, idx, C.sqlite3_int64(b))
+			err = st.s.BindBool(idx, v)
 		case string:
-			rc = C.tg_bind_text(st.s, idx, v)
+			err = st.s.BindText(idx, v)
 		case []byte:
-			var p unsafe.Pointer
-			if len(v) > 0 {
-				p = unsafe.Pointer(&v[0])
+			if len(v) == 0 {
+				err = st.s.BindNull(idx)
+			} else {
+				err = st.s.BindBlob(idx, v)
 			}
-			rc = C.tg_bind_blob(st.s, idx, p, C.int(len(v)))
 		default:
 			panic(fmt.Sprintf("sqlcipher: unsupported bind type %T", arg))
 		}
-		if rc != codeOK {
-			return connError(st.conn.db, rc, "bind")
+		if err != nil {
+			return wrapError("bind", err)
 		}
 	}
 	return nil
 }
 
-// Step advances to the next row; it returns false when the statement is done.
+// Step advances to the next row. It returns false when the statement is done.
 func (st *Stmt) Step() (bool, error) {
-	switch rc := C.sqlite3_step(st.s); rc {
-	case codeRow:
-		return true, nil
-	case codeDone:
-		return false, nil
-	default:
-		return false, connError(st.conn.db, rc, "step")
-	}
+	st.conn.interrupt.current = st.conn.interrupt.epoch.Load()
+	ok := st.s.Step()
+	return ok, wrapError("step", st.s.Err())
 }
 
 // Reset rewinds the statement and clears its bindings for reuse.
 func (st *Stmt) Reset() {
-	C.sqlite3_reset(st.s)
-	C.sqlite3_clear_bindings(st.s)
+	_ = st.s.Reset()
+	_ = st.s.ClearBindings()
 }
 
 // Finalize releases the statement.
 func (st *Stmt) Finalize() {
-	C.sqlite3_finalize(st.s)
+	if st.s == nil {
+		return
+	}
+	_ = st.s.Close()
 	st.s = nil
+	st.conn.stmts--
+	if st.conn.closing {
+		_ = st.conn.Close()
+	}
 }
 
 // Column types returned by ColumnType.
 const (
-	TypeInteger = 1
-	TypeFloat   = 2
-	TypeText    = 3
-	TypeBlob    = 4
-	TypeNull    = 5
+	TypeInteger = int(sqlite3.INTEGER)
+	TypeFloat   = int(sqlite3.FLOAT)
+	TypeText    = int(sqlite3.TEXT)
+	TypeBlob    = int(sqlite3.BLOB)
+	TypeNull    = int(sqlite3.NULL)
 )
 
-func (st *Stmt) ColumnCount() int          { return int(C.sqlite3_column_count(st.s)) }
-func (st *Stmt) ColumnType(i int) int      { return int(C.sqlite3_column_type(st.s, C.int(i))) }
-func (st *Stmt) ColumnInt64(i int) int64   { return int64(C.sqlite3_column_int64(st.s, C.int(i))) }
+func (st *Stmt) ColumnCount() int          { return st.s.ColumnCount() }
+func (st *Stmt) ColumnType(i int) int      { return int(st.s.ColumnType(i)) }
+func (st *Stmt) ColumnInt64(i int) int64   { return st.s.ColumnInt64(i) }
 func (st *Stmt) ColumnIsNull(i int) bool   { return st.ColumnType(i) == TypeNull }
-func (st *Stmt) ColumnName(i int) string   { return C.GoString(C.sqlite3_column_name(st.s, C.int(i))) }
-func (st *Stmt) ColumnFloat(i int) float64 { return float64(C.sqlite3_column_double(st.s, C.int(i))) }
+func (st *Stmt) ColumnName(i int) string   { return st.s.ColumnName(i) }
+func (st *Stmt) ColumnFloat(i int) float64 { return st.s.ColumnFloat(i) }
 
 // ColumnText returns the column as text (SQLite converts other types).
-func (st *Stmt) ColumnText(i int) string {
-	p := C.sqlite3_column_text(st.s, C.int(i))
-	n := C.sqlite3_column_bytes(st.s, C.int(i))
-	if p == nil || n == 0 {
-		return ""
-	}
-	return C.GoStringN((*C.char)(unsafe.Pointer(p)), n)
-}
+func (st *Stmt) ColumnText(i int) string { return st.s.ColumnText(i) }
 
 // ColumnBlob returns a copy of the column bytes, nil for NULL.
-func (st *Stmt) ColumnBlob(i int) []byte {
-	p := C.sqlite3_column_blob(st.s, C.int(i))
-	n := C.sqlite3_column_bytes(st.s, C.int(i))
-	if p == nil {
-		return nil
-	}
-	return C.GoBytes(p, n)
-}
+func (st *Stmt) ColumnBlob(i int) []byte { return st.s.ColumnBlob(i, nil) }
 
 // Value is one column of the current row, filled by Stmt.Row. Text and
 // blob values point into SQLite memory valid until the next Step, Reset or
-// Finalize; Text and Blob copy it out.
-type Value struct{ v C.tg_value }
+// Finalize. Text and Blob copy it out.
+type Value struct {
+	typ int
+	n   int64
+	raw []byte
+}
 
 // Type is the column's storage class (TypeInteger, TypeText, ...).
-func (v *Value) Type() int { return int(v.v._type) }
+func (v *Value) Type() int { return v.typ }
 
 // Int64 is the value of an integer column, 0 otherwise.
-func (v *Value) Int64() int64 { return int64(v.v.i) }
+func (v *Value) Int64() int64 { return v.n }
 
 // Text copies a text or blob column as a string, "" otherwise.
-func (v *Value) Text() string {
-	if v.v.n == 0 {
-		return ""
-	}
-	return C.GoStringN((*C.char)(v.v.p), v.v.n)
-}
+func (v *Value) Text() string { return string(v.raw) }
 
-// Blob copies a text or blob column; it is nil only for other types.
+// Blob copies a text or blob column. It is nil only for other types.
 func (v *Value) Blob() []byte {
-	if v.v.p == nil {
-		if v.Type() == TypeBlob || v.Type() == TypeText {
+	if v.typ == TypeBlob || v.typ == TypeText {
+		if len(v.raw) == 0 {
 			return []byte{}
 		}
-		return nil
+		return bytes.Clone(v.raw)
 	}
-	return C.GoBytes(v.v.p, v.v.n)
+	return nil
 }
 
-// Row fills dst with the first len(dst) columns of the current row in one
-// cgo call. Floats read as TypeFloat with no value.
+// Row fills dst with the first len(dst) columns of the current row.
+// Floats read as TypeFloat with no value.
 func (st *Stmt) Row(dst []Value) {
-	if len(dst) == 0 {
-		return
+	for i := range dst {
+		v := Value{typ: st.ColumnType(i)}
+		switch v.typ {
+		case TypeInteger:
+			v.n = st.ColumnInt64(i)
+		case TypeText:
+			v.raw = st.s.ColumnRawText(i)
+		case TypeBlob:
+			v.raw = st.s.ColumnRawBlob(i)
+		}
+		dst[i] = v
 	}
-	C.tg_row(st.s, &dst[0].v, C.int(len(dst)))
 }
 
 // Query prepares sql, binds args, and calls fn for each row.
@@ -397,10 +336,13 @@ func (c *Conn) TableExists(name string) (bool, error) {
 	return c.QueryRow("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", []any{name}, func(*Stmt) error { return nil })
 }
 
-func connError(db *C.sqlite3, rc C.int, op string) error {
-	msg := C.GoString(C.sqlite3_errstr(rc))
-	if db != nil {
-		msg = C.GoString(C.sqlite3_errmsg(db))
+func wrapError(op string, err error) error {
+	if err == nil {
+		return nil
 	}
-	return &Error{Code: int(rc), Op: op, Msg: msg}
+	var code sqlite3.ExtendedErrorCode
+	if !errors.As(err, &code) {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return &Error{Code: int(code), Op: op, Msg: strings.TrimPrefix(err.Error(), "sqlite3: ")}
 }

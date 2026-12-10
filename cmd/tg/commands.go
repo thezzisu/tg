@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -19,6 +20,15 @@ import (
 	"github.com/xiaotianxt/tg/internal/store"
 	"github.com/xiaotianxt/tg/internal/tgtime"
 )
+
+func envTruthy(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "", "0", "false", "no":
+		return false
+	default:
+		return true
+	}
+}
 
 // sourceFlags are the flags every data command takes.
 type sourceFlags struct {
@@ -40,10 +50,20 @@ func addSource(cmd *cobra.Command, e env.Env) *sourceFlags {
 
 func (s *sourceFlags) open() (*store.Store, error) { return store.Discover(s.dbDir, s.keys) }
 
-// run wraps a command body so its errors exit 1, not 2.
+// usageError forces exit code 2 for argument-shape errors returned inside RunE.
+type usageError struct{ err error }
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
+// run wraps a command body so its errors exit 1, not 2 (unless wrapped in usageError).
 func run(fn func(cmd *cobra.Command, args []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := fn(cmd, args); err != nil {
+			var ue usageError
+			if errors.As(err, &ue) {
+				return ue.err
+			}
 			return runError{err}
 		}
 		return nil
@@ -57,7 +77,6 @@ func nameMode(anonymous bool) contacts.NameMode {
 	return contacts.PersonalRemark
 }
 
-// parseTime parses an optional time flag value.
 func parseTime(e env.Env, flag, value string) (msgdb.Bound, error) {
 	if value == "" {
 		return msgdb.Bound{}, nil
@@ -69,8 +88,6 @@ func parseTime(e env.Env, flag, value string) (msgdb.Bound, error) {
 	return msgdb.At(ts), nil
 }
 
-// messagesLimit is --limit when given, else 50 unless --since or --all-time
-// asks for the whole range.
 func messagesLimit(limit uint, limitSet, sinceSet, allTime bool) (int, bool) {
 	if limitSet {
 		return int(limit), true
@@ -81,7 +98,8 @@ func messagesLimit(limit uint, limitSet, sinceSet, allTime bool) (int, bool) {
 	return 50, true
 }
 
-func newRoot(e env.Env) *cobra.Command {
+func newRoot(e env.Env) (*cobra.Command, *bool) {
+	jsonMode := envTruthy(e.Var("TG_JSON"))
 	root := &cobra.Command{
 		Use:           "tg",
 		Short:         dict.RenderAppNames("Read Telegram messages from local databases"),
@@ -91,20 +109,21 @@ func newRoot(e env.Env) *cobra.Command {
 	}
 	root.SetVersionTemplate("tg {{.Version}}\n")
 	root.SetUsageTemplate(usageTemplate)
-	// No subcommand is a usage error, as clap reported it.
 	root.RunE = func(*cobra.Command, []string) error { return errors.New("'tg' requires a subcommand") }
 	root.Flags().BoolP("version", "V", false, "Print version")
+	root.PersistentFlags().BoolVar(&jsonMode, "json", jsonMode, "Emit structured JSON output (or set TG_JSON=1)")
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return err })
 	root.AddCommand(
-		keysCmd(e), sessionsCmd(e, history.AllSessions), sessionsCmd(e, history.UnreadSessions),
-		membersCmd(e), doctorCmd(e), messagesCmd(e), searchCmd(e), queryCmd(e), mediaCmd(e),
-		exportCmd(e), mcpCmd(e), skillCmd(e), completionsCmd(root),
+		keysCmd(e, &jsonMode), sessionsCmd(e, &jsonMode, history.AllSessions), sessionsCmd(e, &jsonMode, history.UnreadSessions),
+		membersCmd(e, &jsonMode), doctorCmd(e, &jsonMode), messagesCmd(e, &jsonMode), searchCmd(e, &jsonMode),
+		queryCmd(e, &jsonMode), mediaCmd(e, &jsonMode), exportCmd(e, &jsonMode), mcpCmd(e), skillsCmd(e, &jsonMode),
+		completionsCmd(root),
 	)
-	return root
+	return root, &jsonMode
 }
 
-func keysCmd(e env.Env) *cobra.Command {
+func keysCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var timeout, jobs uint
 	var dbDir, output string
 	method := newEnum("auto", "auto", "login", "lldb-login")
@@ -130,11 +149,16 @@ func keysCmd(e env.Env) *cobra.Command {
 			if !cmd.Flags().Changed("timeout") {
 				timeout = uint(capture.DefaultTimeout(m))
 			}
-			res, err := capture.Run(cmd.Context(), e, capture.Options{
+			ctx, stop := signalContext()
+			defer stop()
+			res, err := capture.Run(ctx, e, capture.Options{
 				Method: m, Timeout: int(timeout), Jobs: int(jobs), DBDir: dbDir, Output: output,
 			})
 			if err != nil {
 				return err
+			}
+			if *jsonMode {
+				return render.WriteJSON(os.Stdout, map[string]any{"keys_path": res.KeysPath})
 			}
 			_, err = fmt.Fprintf(os.Stdout, "密钥已保存到:%s\n", res.KeysPath)
 			return err
@@ -150,7 +174,7 @@ func keysCmd(e env.Env) *cobra.Command {
 	return cmd
 }
 
-func sessionsCmd(e env.Env, kind history.SessionListKind) *cobra.Command {
+func sessionsCmd(e env.Env, jsonMode *bool, kind history.SessionListKind) *cobra.Command {
 	var top uint
 	use, short, queryHelp, topHelp := "sessions", "List all chat sessions/conversations",
 		"Optional display name or username query to filter sessions", "Number of top sessions to show"
@@ -180,12 +204,15 @@ func sessionsCmd(e env.Env, kind history.SessionListKind) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if *jsonMode {
+			return render.SessionsJSON(os.Stdout, list, query, e.Loc)
+		}
 		return render.Sessions(os.Stdout, list, query, e.Loc)
 	})
 	return cmd
 }
 
-func membersCmd(e env.Env) *cobra.Command {
+func membersCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var inactiveSince string
 	var friends, anonymous bool
 	cmd := &cobra.Command{
@@ -214,6 +241,9 @@ func membersCmd(e env.Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if *jsonMode {
+				return render.MemberFriendsJSON(os.Stdout, r)
+			}
 			return render.MemberFriends(os.Stdout, r)
 		}
 		since, err := parseTime(e, "--inactive-since", inactiveSince)
@@ -226,12 +256,15 @@ func membersCmd(e env.Env) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if *jsonMode {
+			return render.MembersJSON(os.Stdout, r, e.Loc)
+		}
 		return render.Members(os.Stdout, r, e.Loc)
 	})
 	return cmd
 }
 
-func doctorCmd(e env.Env) *cobra.Command {
+func doctorCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "doctor [SESSION]",
 		Short: "Diagnose tg setup and optionally a specific chat",
@@ -239,11 +272,11 @@ func doctorCmd(e env.Env) *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 	}
 	src := addSource(cmd, e)
-	cmd.RunE = run(func(_ *cobra.Command, args []string) error { return runDoctor(e, src, args) })
+	cmd.RunE = run(func(_ *cobra.Command, args []string) error { return runDoctor(e, src, args, *jsonMode) })
 	return cmd
 }
 
-func messagesCmd(e env.Env) *cobra.Command {
+func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var limit, offset uint
 	var search, sender, since string
 	var allTime, tail, head, anonymous bool
@@ -300,6 +333,9 @@ func messagesCmd(e env.Env) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if *jsonMode {
+			return render.MessagesJSON(os.Stdout, page, e.Loc)
+		}
 		return render.Messages(os.Stdout, page, render.MessagesView{
 			SessionQuery: args[0], Search: search, Sender: sender, Order: order, Offset: int(offset),
 			Limited: limited, Since: sinceTS, Bucket: b, Loc: e.Loc,
@@ -308,7 +344,7 @@ func messagesCmd(e env.Env) *cobra.Command {
 	return cmd
 }
 
-func searchCmd(e env.Env) *cobra.Command {
+func searchCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var limit uint
 	var since string
 	var allTime, anonymous bool
@@ -343,12 +379,15 @@ func searchCmd(e env.Env) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if *jsonMode {
+			return render.SearchJSON(os.Stdout, args[0], res, e.Loc)
+		}
 		return render.Search(os.Stdout, args[0], res, e.Loc)
 	})
 	return cmd
 }
 
-func queryCmd(e env.Env) *cobra.Command {
+func queryCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var session, sender, since, until, fields string
 	var contains, notContains, rawContains []string
 	var allTime, anonymous, official bool
@@ -378,7 +417,7 @@ func queryCmd(e env.Env) *cobra.Command {
 	f.UintVar(&offset, "offset", 0, "Offset for pagination after global sorting")
 	f.Var(order, "order", "Sort order: newest or oldest")
 	f.Var(match, "match-mode", "Keyword matching mode when --contains is repeated: all or any")
-	f.StringVar(&fields, "fields", "time,session,sender,body", "Output fields: time,session,sender,type,body,raw_body,timestamp")
+	f.StringVar(&fields, "fields", "time,session,sender,body", "Output fields: time,session,sender,sender_id,type,body,raw_body,timestamp")
 	f.Var(format, "format", "Output format: table or json")
 	f.UintVar(&maxCell, "max-cell-chars", 500, "Maximum displayed characters per text cell")
 	f.BoolVar(&anonymous, "anonymous", false, "Use public names instead of your contact remarks in output")
@@ -391,14 +430,14 @@ func queryCmd(e env.Env) *cobra.Command {
 			session: session, sender: sender, since: since, until: until, fields: fields,
 			contains: contains, not: notContains, rawContains: rawContains, has: has.values,
 			limit: limit, offset: offset, order: order.value, match: match.value, format: format.value,
-			maxCellChars: maxCell, anonymous: anonymous, official: official,
+			maxCellChars: maxCell, anonymous: anonymous, official: official, jsonMode: *jsonMode,
 			allRows: allTime && !cmd.Flags().Changed("limit"),
 		})
 	})
 	return cmd
 }
 
-func mediaCmd(e env.Env) *cobra.Command {
+func mediaCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
 		Use:   "media SESSION ID...",
@@ -410,11 +449,13 @@ func mediaCmd(e env.Env) *cobra.Command {
 	src := addSource(cmd, e)
 	cmd.Flags().StringVar(&output, "output", "", "Directory for the decrypted files [default: $TMPDIR/tg-media]")
 	_ = cmd.MarkFlagDirname("output")
-	cmd.RunE = run(func(_ *cobra.Command, args []string) error { return runMedia(e, src, args[0], args[1:], output) })
+	cmd.RunE = run(func(_ *cobra.Command, args []string) error {
+		return runMedia(e, src, args[0], args[1:], output, *jsonMode)
+	})
 	return cmd
 }
 
-func exportCmd(e env.Env) *cobra.Command {
+func exportCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
 		Use:   "export SESSION",
@@ -425,14 +466,16 @@ func exportCmd(e env.Env) *cobra.Command {
 	src := addSource(cmd, e)
 	cmd.Flags().StringVar(&output, "output", "exported", "Output directory")
 	_ = cmd.MarkFlagDirname("output")
-	cmd.RunE = run(func(_ *cobra.Command, args []string) error { return runExport(e, src, args[0], output) })
+	cmd.RunE = run(func(_ *cobra.Command, args []string) error {
+		return runExport(e, src, args[0], output, *jsonMode)
+	})
 	return cmd
 }
 
 func mcpCmd(e env.Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
-		Short: "Serve read-only tools to MCP clients (stdio, or HTTP with OAuth)",
+		Short: "Serve or invoke read-only MCP tools (stdio, call, or HTTP with OAuth)",
 		Args:  cobra.NoArgs,
 	}
 	var remotePolicy bool
@@ -440,6 +483,19 @@ func mcpCmd(e env.Env) *cobra.Command {
 	stdioSrc := addSource(stdio, e)
 	stdio.RunE = run(func(*cobra.Command, []string) error { return runMCPStdio(e, stdioSrc, remotePolicy) })
 	stdio.Flags().BoolVar(&remotePolicy, "remote-policy", false, "Apply the remote policy from ~/.tg/mcp/config.json")
+
+	var callRemotePolicy bool
+	call := &cobra.Command{
+		Use:       "call TOOL [ARGUMENTS_JSON | -]",
+		Short:     "Run one MCP tool call directly and print its JSON result",
+		Args:      cobra.RangeArgs(1, 2),
+		ValidArgs: []string{"list_sessions", "list_unread", "read_messages", "search_messages", "query_messages", "list_members", "get_media", "diagnose"},
+	}
+	callSrc := addSource(call, e)
+	call.Flags().BoolVar(&callRemotePolicy, "remote-policy", false, "Apply the remote policy from ~/.tg/mcp/config.json")
+	call.RunE = run(func(_ *cobra.Command, args []string) error {
+		return runMCPCall(e, callSrc, callRemotePolicy, args)
+	})
 
 	var publicURL string
 	var redirectURIs []string
@@ -489,56 +545,93 @@ func mcpCmd(e env.Env) *cobra.Command {
 		RunE: run(func(*cobra.Command, []string) error { return runMCPAudit(e, auditSince) })}
 	audit.Flags().StringVar(&auditSince, "since", "1d", "Only entries after this time (ISO 8601 or relative: 1h, 1d, today)")
 
-	cmd.AddCommand(stdio, initCmd, serve, status, revoke, audit)
+	cmd.AddCommand(stdio, call, initCmd, serve, status, revoke, audit)
 	return cmd
 }
 
-func skillCmd(e env.Env) *cobra.Command {
-	cmd := &cobra.Command{Use: "skill", Short: "Install or manage the local agent skill", Args: cobra.NoArgs}
+func skillsCmd(e env.Env, jsonMode *bool) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "skills",
+		Aliases: []string{"skill"},
+		Short:   "List, read, or install bundled AI agent skills",
+		Args:    cobra.NoArgs,
+		RunE:    run(func(*cobra.Command, []string) error { return runSkillsList(e, *jsonMode) }),
+	}
+
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List all available skills with names and descriptions",
+		Args:  cobra.NoArgs,
+		RunE:  run(func(*cobra.Command, []string) error { return runSkillsList(e, *jsonMode) }),
+	}
+
+	var getAll, full bool
+	var refs []string
+	get := &cobra.Command{
+		Use:       "get [NAME...]",
+		Short:     "Output a skill's full content or specific references",
+		ValidArgs: []string{"core", "export", "group-audit", "mcp-setup"},
+		RunE: run(func(_ *cobra.Command, args []string) error {
+			return runSkillsGet(e, args, getAll, full, refs, *jsonMode)
+		}),
+	}
+	gf := get.Flags()
+	gf.BoolVar(&getAll, "all", false, "Output every visible skill")
+	gf.BoolVar(&full, "full", false, "Include references and templates alongside the skill")
+	gf.StringArrayVar(&refs, "ref", nil, "Output only the named reference or template (repeatable)")
+
+	pathCmd := &cobra.Command{
+		Use:       "path [NAME]",
+		Short:     "Print the active skills source or path for a skill",
+		Args:      cobra.MaximumNArgs(1),
+		ValidArgs: []string{"core", "export", "group-audit", "mcp-setup"},
+		RunE: run(func(_ *cobra.Command, args []string) error {
+			return runSkillsPath(e, args, *jsonMode)
+		}),
+	}
+
 	var dir string
+	var stub bool
 	install := &cobra.Command{
 		Use:   "install",
 		Short: "Install the local SKILL.md generated from tg's bundled template",
 		Args:  cobra.NoArgs,
 		RunE: run(func(*cobra.Command, []string) error {
-			path, err := installSkill(e, dir)
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(os.Stdout, "Skill installed to: %s\n", path)
-			return err
+			return runSkillsInstall(e, dir, stub, *jsonMode)
 		}),
 	}
 	install.Flags().StringVar(&dir, "dir", "", "Skill directory to write; defaults to $CODEX_HOME/skills/tg or ~/.codex/skills/tg")
+	install.Flags().BoolVar(&stub, "stub", false, "Install the thin discovery stub that points agents to `tg skills get core`")
 	_ = install.MarkFlagDirname("dir")
-	cmd.AddCommand(install)
+
+	cmd.AddCommand(list, get, pathCmd, install)
 	return cmd
 }
 
-var completionShells = []string{"fish", "zsh", "bash"}
+var completionShells = []string{"fish", "zsh", "bash", "powershell"}
 
 func completionsCmd(root *cobra.Command) *cobra.Command {
 	return &cobra.Command{
 		Use:       "completions SHELL",
 		Short:     "Generate shell completion scripts",
-		Long:      "Generate shell completion scripts\n\nSHELL: Shell to generate completions for [possible values: fish, zsh, bash]",
+		Long:      "Generate shell completion scripts\n\nSHELL: Shell to generate completions for [possible values: fish, zsh, bash, powershell]",
 		Args:      valueArgs("shell", completionShells...),
 		ValidArgs: completionShells,
 		RunE: run(func(_ *cobra.Command, args []string) error {
 			switch args[0] {
 			case "fish":
-				return writeFish(os.Stdout, root)
+				return root.GenFishCompletion(os.Stdout, true)
 			case "zsh":
-				return writeZsh(os.Stdout, root)
+				return root.GenZshCompletion(os.Stdout)
+			case "powershell":
+				return root.GenPowerShellCompletionWithDesc(os.Stdout)
 			default:
-				return writeBash(os.Stdout, root)
+				return root.GenBashCompletionV2(os.Stdout, true)
 			}
 		}),
 	}
 }
 
-// usageTemplate follows clap's layout ("Usage: tg ...", Commands, Options)
-// so the help text reads as before.
 const usageTemplate = `Usage: {{if .HasAvailableSubCommands}}{{.CommandPath}} <COMMAND>{{else}}{{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
 
 Commands:{{range .Commands}}{{if .IsAvailableCommand}}

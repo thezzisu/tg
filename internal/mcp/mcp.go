@@ -58,6 +58,76 @@ func Stdio(ctx context.Context, e env.Env, opts StdioOptions, in io.Reader, out 
 	return rpc.NewServer(registry, opts.Version).ServeStdio(ctx, in, out)
 }
 
+// CallOptions configures `tg mcp call`.
+type CallOptions struct {
+	RemotePolicy bool
+	Version      string
+	Build        BuildRegistry
+	Tool         string
+	Arguments    json.RawMessage
+}
+
+// Call executes one MCP tools/call request without an interactive stdio
+// session, writes the JSON result line to out, and reports whether the tool
+// returned isError=true (so cmd/tg can exit 1 for tool errors).
+func Call(ctx context.Context, e env.Env, opts CallOptions, out io.Writer) (isToolError bool, err error) {
+	policy := config.DefaultRemotePolicy()
+	if opts.RemotePolicy {
+		cfg, err := config.Load(config.Dir(e))
+		if err != nil {
+			return false, err
+		}
+		policy = cfg.Remote
+	}
+	registry, err := opts.Build(policy, opts.RemotePolicy)
+	if err != nil {
+		return false, err
+	}
+	args := opts.Arguments
+	if len(bytes.TrimSpace(args)) == 0 {
+		args = json.RawMessage("{}")
+	}
+	reqLine, err := rpc.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      opts.Tool,
+			"arguments": args,
+		},
+	})
+	if err != nil {
+		return false, err
+	}
+	var respBuf bytes.Buffer
+	if err := rpc.NewServer(registry, opts.Version).ServeStdio(ctx, bytes.NewReader(append(reqLine, '\n')), &respBuf); err != nil {
+		return false, err
+	}
+	var envelope struct {
+		Result map[string]any `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(respBuf.Bytes()), &envelope); err != nil {
+		return false, fmt.Errorf("decode MCP response: %w", err)
+	}
+	if envelope.Error != nil {
+		return false, fmt.Errorf("%s", envelope.Error.Message)
+	}
+	envelope.Result["_meta"] = map[string]string{"tgVersion": opts.Version}
+	encoded, err := rpc.Marshal(envelope.Result)
+	if err != nil {
+		return false, err
+	}
+	if _, err := out.Write(append(encoded, '\n')); err != nil {
+		return false, err
+	}
+	failed, _ := envelope.Result["isError"].(bool)
+	return failed, nil
+}
+
 // InitOptions configures `tg mcp init`. Zero values leave the existing
 // setting unchanged.
 type InitOptions struct {

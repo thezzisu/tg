@@ -45,35 +45,46 @@ jobs:
           - target: linux-arm64
             runner: ubuntu-24.04-arm
             uname: aarch64
+          - target: windows-x86_64
+            runner: windows-latest
+            uname: x86_64
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - name: Install Linux packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential libssl-dev
-
       - name: Verify runner architecture
+        shell: bash
         run: test "$(uname -m)" = "${{ matrix.uname }}"
 
       - name: Vet
+        env:
+          CGO_ENABLED: 0
         run: go vet ./...
 
-      - name: Build
-        run: go build -trimpath -o target/tg ./cmd/tg
-
-      - name: Test
-        run: TG_BIN="$PWD/target/tg" go test -count=1 ./...
-
-      - name: Verify bundled database provider
+      - name: Build and test
+        env:
+          CGO_ENABLED: 0
+        shell: bash
         run: |
-          ./target/tg --help >/dev/null
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
+          ext=""
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            ext=".exe"
+          fi
+          mkdir -p target
+          go build -trimpath -o "target/tg${ext}" ./cmd/tg
+          TG_BIN="$PWD/target/tg${ext}" go test -count=1 ./...
+
+      - name: Verify binary
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            ./target/tg.exe --help >/dev/null
+          elif [[ "${{ runner.os }}" == "Linux" ]]; then
+            ./target/tg --help >/dev/null
             ! ldd target/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
           else
+            ./target/tg --help >/dev/null
             ! otool -L target/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
           fi

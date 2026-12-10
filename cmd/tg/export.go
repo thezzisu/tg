@@ -8,9 +8,10 @@ import (
 
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/export"
+	"github.com/xiaotianxt/tg/internal/render"
 )
 
-func runExport(e env.Env, src *sourceFlags, session, output string) error {
+func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode bool) error {
 	st, err := src.open()
 	if err != nil {
 		return err
@@ -20,6 +21,24 @@ func runExport(e env.Env, src *sourceFlags, session, output string) error {
 	if err != nil {
 		return err
 	}
+	if jsonMode {
+		var mediaFiles []map[string]any
+		for _, m := range r.Media {
+			if m.Kind == export.MediaWritten {
+				mediaFiles = append(mediaFiles, map[string]any{"index": m.Index, "name": filepath.Base(m.Path), "path": m.Path})
+			}
+		}
+		files := make([]map[string]string, len(r.Files))
+		for i, f := range r.Files {
+			files[i] = map[string]string{"format": f.Format, "path": f.Path}
+		}
+		return render.WriteJSON(os.Stdout, map[string]any{
+			"username": r.Username, "display_name": r.DisplayName,
+			"messages": r.Messages, "media_count": len(mediaFiles),
+			"media": mediaFiles, "files": files,
+		})
+	}
+
 	w := bufio.NewWriter(os.Stdout)
 	saved := 0
 	for _, m := range r.Media {

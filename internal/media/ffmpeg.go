@@ -12,24 +12,38 @@ import (
 
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/par"
+	"github.com/xiaotianxt/tg/internal/paths"
 )
 
-// FFmpegPath is the ffmpeg binary HEVC conversion runs: $TG_FFMPEG, else
-// ffmpeg found on PATH or a Homebrew prefix. `tg doctor` reports the same
-// one.
-func FFmpegPath(e env.Env) (string, error) {
-	if p := e.Tool("TG_FFMPEG", "ffmpeg"); p != "" {
-		return p, nil
+// BuiltInHEVCDecoder selects the pure-Go embedded HEVC decoder so tggf image
+// conversion requires no external ffmpeg installation.
+const BuiltInHEVCDecoder = "built-in"
+
+// ResolveHEVCDecoder returns the built-in pure-Go HEVC decoder by default, or
+// the explicit $TG_FFMPEG executable path when set.
+func ResolveHEVCDecoder(e env.Env) string {
+	if p := strings.TrimSpace(e.Var("TG_FFMPEG")); p != "" {
+		return p
 	}
-	return "", errors.New("ffmpeg not found; converting tggf images needs it. Install it with `brew install ffmpeg` or set TG_FFMPEG to its path")
+	return BuiltInHEVCDecoder
 }
 
-// jpegOutputArgs are shared by single and batched conversions; both must
-// stay identical so a batch yields the same bytes as one process per image.
+// FFmpegPath returns the active HEVC decoder identifier (`built-in` by default,
+// or $TG_FFMPEG when overridden). It never fails because tg embeds a pure-Go
+// HEVC decoder.
+func FFmpegPath(e env.Env) (string, error) {
+	return ResolveHEVCDecoder(e), nil
+}
+
+// jpegOutputArgs are shared by single and batched external ffmpeg conversions.
 var jpegOutputArgs = []string{"-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg"}
 
-// HEVCToJPEG converts one HEVC picture to JPEG with one ffmpeg process.
+// HEVCToJPEG converts one HEVC picture to JPEG using the built-in pure-Go
+// decoder (when ffmpeg is "" or BuiltInHEVCDecoder) or an external ffmpeg path.
 func HEVCToJPEG(ffmpeg string, hevc []byte) ([]byte, error) {
+	if ffmpeg == "" || ffmpeg == BuiltInHEVCDecoder {
+		return decodeHEVCToJPEG(hevc, 0)
+	}
 	args := []string{"-hide_banner", "-loglevel", "error", "-f", "hevc", "-i", "pipe:0"}
 	args = append(append(args, jpegOutputArgs...), "pipe:1")
 	cmd := exec.Command(ffmpeg, args...)
@@ -49,16 +63,24 @@ func HEVCToJPEG(ffmpeg string, hevc []byte) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// HEVCBatchToJPEG converts several HEVC pictures with one ffmpeg process.
-//
-// Process start-up costs about as much CPU as decoding one image. Each input
-// gets its own decoder and encoder, which yields the same bytes as
-// HEVCToJPEG. Inputs skip stream probing (about a third of the CPU), so each
-// output maps its input explicitly; an ffmpeg that cannot run unprobed inputs
-// fails the batch. Any failure fails the whole batch.
+// HEVCBatchToJPEG converts several HEVC pictures to JPEG. With the built-in
+// decoder it runs directly in memory; with an external ffmpeg override it
+// batches conversion into a single ffmpeg process.
 func HEVCBatchToJPEG(ffmpeg string, hevcs [][]byte) ([][]byte, error) {
+	if ffmpeg == "" || ffmpeg == BuiltInHEVCDecoder {
+		out := make([][]byte, len(hevcs))
+		for i, h := range hevcs {
+			jpg, err := decodeHEVCToJPEG(h, 1)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = jpg
+		}
+		return out, nil
+	}
+
 	// The 0700 directory holds plaintext only until it is removed.
-	dir, err := os.MkdirTemp("", "tg-hevc-")
+	dir, err := paths.CreatePrivateTempDir(os.TempDir(), "tg-hevc-")
 	if err != nil {
 		return nil, fmt.Errorf("create temporary HEVC dir: %w", err)
 	}
@@ -102,9 +124,7 @@ func HEVCBatchToJPEG(ffmpeg string, hevcs [][]byte) ([][]byte, error) {
 	return jpgs, nil
 }
 
-// JPEGBatchSize is images per ffmpeg process. Each keeps a decoder and an
-// encoder alive, so larger batches trade memory for start-up cost; 64 was
-// slower than 16.
+// JPEGBatchSize is images per external ffmpeg process.
 const JPEGBatchSize = 16
 
 // JPEGResult is one converted picture or why it failed.
@@ -113,10 +133,16 @@ type JPEGResult struct {
 	Err  error
 }
 
-// HEVCsToJPEG converts many pictures in batches of JPEGBatchSize on up to
-// jobs processes. A failed batch is retried one picture at a time so each
-// reports its own error. Results are in input order.
+// HEVCsToJPEG converts many pictures in parallel across up to jobs workers.
+// Results are in input order.
 func HEVCsToJPEG(ffmpeg string, hevcs [][]byte, jobs int) []JPEGResult {
+	if ffmpeg == "" || ffmpeg == BuiltInHEVCDecoder {
+		return par.Map(hevcs, jobs, func(h []byte) JPEGResult {
+			jpg, err := decodeHEVCToJPEG(h, 1)
+			return JPEGResult{JPEG: jpg, Err: err}
+		})
+	}
+
 	var batches [][][]byte
 	for start := 0; start < len(hevcs); start += JPEGBatchSize {
 		batches = append(batches, hevcs[start:min(start+JPEGBatchSize, len(hevcs))])

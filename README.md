@@ -1,6 +1,6 @@
 # tg
 
-tg 是一个 macOS/Linux 本地 Telegram 聊天记录读取 CLI。它直接只读打开 Telegram 的 SQLCipher 数据库，复用原生 SQLite 索引、FTS 和当前 WAL；不复制消息库，也不需要 `refresh`。
+tg 是一个自包含的 macOS / Linux / Windows 本地 Telegram 聊天记录读取 CLI。它内嵌纯 Go WASM SQLCipher 引擎、纯 Go HEVC（`tggf`）图像解码器与内嵌语音 WAV 解码器，单二进制开箱即用，无需安装任何外部数据库、加密库、`ffmpeg` 或语音解码工具。
 
 主要用途：
 
@@ -17,9 +17,9 @@ brew install xiaotianxt/tap/tg
 tg --version
 ```
 
-Homebrew 支持 macOS Apple Silicon、Linux x86_64 和 Linux arm64。
+Homebrew 支持 macOS Apple Silicon、Linux x86_64 和 Linux arm64。Windows x86_64 可下载 GitHub Releases 中的 `tg-<version>-windows-x86_64.zip`，解压后运行 `tg.exe`。
 
-源码安装需要 Go、C 编译器（cgo）和 make；Linux 还需要 OpenSSL 开发包（如 `libssl-dev`）。SQLCipher 随源码编入二进制，Linux 静态链接 libcrypto，macOS 使用系统 CommonCrypto，不需要系统 SQLite/SQLCipher/OpenSSL 动态库。
+源码安装需要 Go 和 make。日常编译无需 C 编译器、cgo 或系统 SQLite、SQLCipher、OpenSSL。重新生成内嵌 SQLCipher WASM 模块需要 WASI SDK 29，构建脚本会下载并校验 BearSSL 0.6。
 
 ```bash
 git clone https://github.com/xiaotianxt/tg.git
@@ -27,7 +27,7 @@ cd tg
 make install-local
 ```
 
-安装 shell completion：
+安装 shell completion（支持 fish、zsh、bash、powershell）：
 
 ```bash
 tg completions fish > ~/.config/fish/completions/tg.fish
@@ -35,17 +35,32 @@ tg completions zsh > ~/.zsh/completions/_tg
 tg completions bash > ~/.local/share/bash-completion/completions/tg
 ```
 
-安装随 `tg` 打包的本地 Codex/agent skill：
+PowerShell 可在 `$PROFILE` 中加入 `tg completions powershell | Out-String | Invoke-Expression`。
+
+## 面向 AI Agent（Skills）
+
+`tg` 内置与当前 CLI 版本严格匹配的运行时技能库与分主题参考文档，供 Claude Code、Codex、Cursor 等 AI 编程助手按需加载：
 
 ```bash
-tg skill install
+tg skills get core                  # 核心工作流、隐私规则与参考文档路由表
+tg skills get core --ref commands   # 按需加载单个参考（如完整命令与参数表）
+tg skills get core --full           # 一次性输出核心指南与全部参考文档
+tg skills list                      # 查看专项技能：core, export, group-audit, mcp-setup
 ```
 
-该命令会从公开的 [SKILL.md](SKILL.md) 模板生成本机安装版本，并按内置 dictionary 渲染应用显示名。默认写入 `$CODEX_HOME/skills/tg` 或 `~/.codex/skills/tg`；可用 `--dir` 指定其他 skill 目录。
+可通过 `skills.sh` 安装薄发现入口（自动引导 Agent 调用 `tg skills get core`，避免文档随版本漂移），或直接用内置命令写入本机技能目录：
+
+```bash
+npx skills add xiaotianxt/tg
+# 或使用内置安装命令（默认写入 $CODEX_HOME/skills/tg 或 ~/.codex/skills/tg，加 --stub 安装薄引导入口）：
+tg skills install
+```
+
+所有命令均支持 `--json`（或设置环境变量 `TG_JSON=1`）输出结构化 JSON，方便 Agent 与脚本消费。
 
 ## 第一次使用
 
-先打开并登录本机 Telegram 桌面版，然后提取数据库密钥。
+先打开并登录本机 Telegram 桌面版，然后准备数据库密钥。
 
 macOS 新版客户端需要在登录时捕获一次账号级 key material。一条命令即可完成：`tg keys login` 会自动定位 app、在需要时 ad-hoc 重签（去掉硬化签名使 dtrace 可追踪）、必要时以你的身份重启客户端，然后挂上 dtrace 探针等待。dtrace 在内核侧读取参数，捕获期间不会像调试器那样停顿客户端，且随 macOS 自带、无需额外安装：
 
@@ -64,6 +79,14 @@ sudo tg keys lldb-login
 
 若系统提示 Developer Tools 权限，请允许当前终端应用。
 
+Windows 使用同一个接口，内部通过只读 PE 锚点分析与 CPU 硬件执行断点（`DR0`）在登录时捕获账号材料，不修改客户端代码或内存，无需安装外部调试器，也无需 `sudo`。保持桌面端运行，在 PowerShell 或终端执行：
+
+```powershell
+tg keys login
+```
+
+命令等待期间，同样在 Telegram 中退出账号并重新登录一次以触发密钥派生。若退出登录会关掉客户端，重新打开并登录即可，命令会在剩余时间内继续等待。Windows 会自动探测客户端在 `%APPDATA%` 中记录的自定义存储位置以及当前用户“文档”目录下的默认数据目录；若使用了其他目录，也可设置环境变量 `$env:TG_DATA_DIR='D:\ChatData'` 或传 `--db-dir`。
+
 Linux 使用同一个接口，内部通过内核 uprobe 捕获（无需安装调试器），客户端需已在运行：
 
 ```bash
@@ -74,15 +97,15 @@ sudo tg keys login
 （`/sys/kernel/tracing` 或 `/sys/kernel/debug/tracing`）。若未挂载，先运行
 `sudo mount -t tracefs tracefs /sys/kernel/tracing`。
 
-以后直接运行下面的快速路径。它会复用权限为 `0600` 的 `~/.tg/key_material.bin`，验证已有 key，只为新 salt 派生密钥：
+以后直接运行下面的快速路径（Windows 下无需 `sudo`）。它会复用私有权限保护的 `~/.tg/key_material.bin`，验证已有 key，只为新 salt 派生密钥：
 
 ```bash
-sudo tg keys
+tg keys
 tg doctor
 tg sessions --top 30
 ```
 
-密钥保存在 `~/.tg/all_keys.json`。所有读取命令随后直接打开加密源库，不创建解密副本。
+密钥保存在 `~/.tg/all_keys.json`。读取时，tg 在系统临时目录内创建仅当前账户、SYSTEM 与本地管理员可访问的临时目录，将仍然加密的数据库和 WAL 一致性副本放入其中再查询。原始数据库保持只读，也不会生成明文数据库副本。命令结束时删除快照。
 
 ## 常用命令
 
@@ -191,7 +214,7 @@ exported/zhangsan/chat.json
 exported/zhangsan/media/
 ```
 
-本地可用的图片、视频、表情、文件和语音会写入 `media/`。图片和视频按消息里 `[img:<id>]` / 视频占位符中的 id 命名为 `<id>.<ext>`，可以从 `chat.txt` 直接找到对应文件。Telegram 没有缓存或缓存已清理时，只保留消息摘要；tg 不从远端 URL 下载。语音优先写成 WAV，解码器不可用或单条失败时保留 `.voice`。`tggf` 图片和表情转换需要 `ffmpeg`，`brew install` 会一并安装。
+本地可用的图片、视频、表情、文件和语音会写入 `media/`。图片和视频按消息里 `[img:<id>]` / 视频占位符中的 id 命名为 `<id>.<ext>`，可以从 `chat.txt` 直接找到对应文件。Telegram 没有缓存或缓存已清理时，只保留消息摘要；tg 不从远端 URL 下载。`tggf` HEVC 图片与表情由内置纯 Go 解码器自动转换为 JPEG；语音由内置解码器自动在内存中转换为 24 kHz WAV（仅当原始帧损坏时保留 `.voice`）。
 
 ## MCP 服务
 
@@ -203,6 +226,13 @@ exported/zhangsan/media/
 
 ```json
 { "mcpServers": { "tg": { "command": "tg", "args": ["mcp", "stdio"] } } }
+```
+
+也可直接从命令行单次调用任意 MCP 工具做调试或脚本集成：
+
+```bash
+tg mcp call diagnose
+tg mcp call list_sessions '{"query":"张三"}'
 ```
 
 远程客户端（例如网页版 ChatGPT）用 HTTP。tg 只监听本机回环或 Tailscale 地址，由你自己的反向代理提供公网 HTTPS，并内置单用户 OAuth：连接时要在 tg 的授权页输入你设定的 owner passphrase。
@@ -272,13 +302,13 @@ rm -rf ~/.tg/decrypted
 
 | 类别 | 当前支持 |
 | --- | --- |
-| 系统 | macOS arm64；glibc 2.35+ Linux x86_64 / arm64 |
+| 系统 | macOS arm64；glibc 2.35+ Linux x86_64 / arm64；Windows x86_64 |
 | 数据源 | 本机 Telegram 桌面版 `db_storage`，包括当前 WAL 中已提交数据 |
 | 搜索 | 上游 FTS 快速搜索；消息分片完整结构化检索 |
 | 导出 | 完整会话 `txt`、`csv`、`json` 与本地缓存媒体 |
-| 安全 | SQLCipher 只读连接、`query_only`、每个数据库独立的一致性快照 |
+| 安全 | 内嵌 SQLCipher、`query_only`、每库独立的加密一致性快照 |
 
-不支持 Windows、移动端或网页版数据；不恢复本地数据库里已经不存在的消息；不保证导出 Telegram 未缓存的媒体；不提供 OCR、语义搜索或拼音搜索。
+不支持移动端或网页版数据；不恢复本地数据库里已经不存在的消息；不保证导出 Telegram 未缓存的媒体；不提供 OCR、语义搜索或拼音搜索。
 
 ## 常见问题
 
@@ -308,15 +338,6 @@ tg sessions --top 30
 ### 图片、视频或文件导不出来
 
 先在 Telegram 中打开或下载该媒体，再重新运行 `tg export`。
-
-### `tggf` 转换失败
-
-tg 先在 PATH 里找 `ffmpeg`，找不到时再看 Homebrew 的 `bin` 目录，所以 launchd 启动的 `tg mcp serve` 也能用上 Homebrew 装的 ffmpeg。不是用 Homebrew 安装的 tg，手动装上 ffmpeg，或者用 `TG_FFMPEG` 指定路径：
-
-```bash
-brew install ffmpeg
-TG_FFMPEG=/path/to/ffmpeg tg export "张三" --output exported/zhangsan
-```
 
 ## 日志
 
@@ -348,4 +369,4 @@ make build
 
 ## License
 
-MIT。发布包内含 [LICENSE](LICENSE) 与 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES)。
+MIT。

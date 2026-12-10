@@ -3,6 +3,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -35,6 +36,9 @@ func TestEnsurePrivateDirSymlinkToDir(t *testing.T) {
 	}
 	link := filepath.Join(base, "link")
 	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation is unavailable for this Windows account: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := EnsurePrivateDir(link); err != nil {

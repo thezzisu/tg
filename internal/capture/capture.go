@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/xiaotianxt/tg/internal/env"
@@ -171,8 +172,8 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 	}
 	if !present {
 		return Result{Outcome: OutcomeNoMaterial}, fmt.Errorf(
-			"没有可用的本地缓存账号材料。请先捕获一次:\n\n  sudo %s login",
-			captureCommandHint(e, opts, keysPath))
+			"没有可用的本地缓存账号材料。请先捕获一次:\n\n  %s login",
+			elevatedCaptureCommandHint(e, opts, keysPath))
 	}
 	defer material.Wipe()
 
@@ -188,13 +189,13 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 		// Cached material opens none of the local accounts, so a fresh capture
 		// is required (the signed-in account changed, or the cache is stale).
 		return Result{Outcome: OutcomeNoCoverage}, fmt.Errorf(
-			"本地缓存账号材料未匹配任何账号,需要重新捕获一次:\n\n  sudo %s login",
-			captureCommandHint(e, opts, keysPath))
+			"本地缓存账号材料未匹配任何账号,需要重新捕获一次:\n\n  %s login",
+			elevatedCaptureCommandHint(e, opts, keysPath))
 	}
 	if opts.DBDir == "" && dbStorage != candidates[0] {
 		// Cached material belongs to an account that is not the most recently
 		// active one, so auto derives for that account, not the signed-in one.
-		logx.Warnf("缓存的账号材料对应的不是最近活跃的账号;若要为当前登录账号派生,请运行 sudo tg keys login。")
+		logx.Warnf("缓存的账号材料对应的不是最近活跃的账号;若要为当前登录账号派生,请运行 %s。", loginCommandForPlatform("tg keys login"))
 	}
 	store, err := loadKeyStore(keysPath)
 	if err != nil {
@@ -212,21 +213,20 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 		logx.Warnf("本地缓存账号材料未覆盖 %d 个数据库,需要重新捕获一次。", len(derivation.Missing()))
 	}
 	return Result{Outcome: OutcomeNoCoverage, Databases: derivation.Outcomes}, fmt.Errorf(
-		"No usable cached account key material. Capture it once with:\n\n  sudo %s login",
-		captureCommandHint(e, opts, keysPath))
+		"No usable cached account key material. Capture it once with:\n\n  %s login",
+		elevatedCaptureCommandHint(e, opts, keysPath))
 }
 
-// runLogin captures material with the platform debugger, selects the account it
+// runLogin captures material with the platform probe, selects the account it
 // opens among the local candidates, then caches the material, derives, and
 // merges the account's keys into all_keys.json.
 func runLogin(ctx context.Context, e env.Env, opts Options, keysPath string, timeout int, backend loginBackend) (Result, error) {
-	// Resolve the candidate accounts before the capture so a bad --db-dir or a
-	// machine with no accounts fails fast, before the user spends the login
-	// window. One capture serves every account; the matching db_storage is
-	// chosen afterwards by validating the material, so a multi-account machine
-	// no longer needs --db-dir to target the account just logged into.
+	// Validate an explicit --db-dir (or home directory on auto-detect) before
+	// capture so a typo fails fast. On Windows a brand-new install may not
+	// create db_storage until the login completes, so auto-detect re-scans
+	// after capture when initially empty.
 	candidates, err := candidateStorages(e, opts.DBDir)
-	if err != nil {
+	if err != nil && (opts.DBDir != "" || runtime.GOOS != "windows" || e.UserHome == "") {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
 	// Load the keys file before the capture so a corrupt or unreadable one fails
@@ -236,11 +236,18 @@ func runLogin(ctx context.Context, e env.Env, opts Options, keysPath string, tim
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
 	logx.Infof("正在等待客户端的账号密钥派生……")
-	material, err := loginCapture(ctx, e, "", timeout, backend)
+	material, err := loginCapture(ctx, e, opts.DBDir, timeout, backend)
 	if err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
 	defer material.Wipe()
+
+	if refreshed, rerr := candidateStorages(e, opts.DBDir); rerr == nil && len(refreshed) > 0 {
+		candidates = refreshed
+	}
+	if len(candidates) == 0 {
+		return Result{Outcome: OutcomeNoCoverage}, fmt.Errorf("Cannot auto-detect the source database directory; use --db-dir")
+	}
 
 	dbStorage, ok, err := firstMatchingStorage(candidates, material.Bytes())
 	if err != nil {
@@ -354,4 +361,15 @@ func materialPath(e env.Env) string {
 // every local account instead of locking onto the one that just failed.
 func captureCommandHint(_ env.Env, opts Options, keysPath string) string {
 	return paths.KeyRecoveryCommand(opts.DBDir, keysPath)
+}
+
+func elevatedCaptureCommandHint(e env.Env, opts Options, keysPath string) string {
+	return loginCommandForPlatform(captureCommandHint(e, opts, keysPath))
+}
+
+func loginCommandForPlatform(cmd string) string {
+	if runtime.GOOS == "windows" {
+		return cmd
+	}
+	return "sudo " + cmd
 }

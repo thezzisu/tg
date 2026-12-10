@@ -18,7 +18,7 @@ usage() {
 Usage: scripts/release.sh [options]
 
 Create a tg release, bumping the version in cmd/tg/version.go when needed, wait for GitHub
-Actions to publish macOS and Linux artifacts, update the Homebrew tap,
+Actions to publish macOS, Linux and Windows artifacts, update the Homebrew tap,
 and verify brew.
 
 Options:
@@ -274,9 +274,11 @@ gh run watch "$CI_RUN_ID" --repo "$REPO_SLUG" --exit-status
 DARWIN_ARM64_ASSET="tg-${TAG}-darwin-arm64.tar.gz"
 LINUX_X86_64_ASSET="tg-${TAG}-linux-x86_64.tar.gz"
 LINUX_ARM64_ASSET="tg-${TAG}-linux-arm64.tar.gz"
+WINDOWS_X86_64_ASSET="tg-${TAG}-windows-x86_64.zip"
 DARWIN_ARM64_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG}/${DARWIN_ARM64_ASSET}"
 LINUX_X86_64_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG}/${LINUX_X86_64_ASSET}"
 LINUX_ARM64_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG}/${LINUX_ARM64_ASSET}"
+WINDOWS_X86_64_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG}/${WINDOWS_X86_64_ASSET}"
 
 log "preparing ${TAG}"
 
@@ -322,10 +324,12 @@ log "reading release asset digest"
 DARWIN_ARM64_SHA="$(release_asset_sha "$TAG" "$DARWIN_ARM64_ASSET")"
 LINUX_X86_64_SHA="$(release_asset_sha "$TAG" "$LINUX_X86_64_ASSET")"
 LINUX_ARM64_SHA="$(release_asset_sha "$TAG" "$LINUX_ARM64_ASSET")"
+WINDOWS_X86_64_SHA="$(release_asset_sha "$TAG" "$WINDOWS_X86_64_ASSET")"
 
 log "asset sha256 ${DARWIN_ARM64_ASSET} ${DARWIN_ARM64_SHA}"
 log "asset sha256 ${LINUX_X86_64_ASSET} ${LINUX_X86_64_SHA}"
 log "asset sha256 ${LINUX_ARM64_ASSET} ${LINUX_ARM64_SHA}"
+log "asset sha256 ${WINDOWS_X86_64_ASSET} ${WINDOWS_X86_64_SHA}"
 
 if [[ "$UPDATE_TAP" -eq 1 ]]; then
   log "updating tap ${TAP_NAME}"
@@ -359,9 +363,6 @@ def keep_line(pattern):
 desc = keep_line(r'^  desc .*$')
 homepage = keep_line(r'^  homepage .*$')
 license_line = keep_line(r'^  license .*$')
-# ffmpeg converts tggf images; services such as the launchd MCP server find
-# it in the Homebrew prefix even without it on PATH.
-native_decoder_dep = '  depends_on "ffmpeg"\n  depends_on "rust-" + "si" + "lk"\n'
 caveats = '''  def caveats
     <<~EOS
       `tg keys login` captures key material while you log out and back in once.
@@ -415,12 +416,11 @@ path.write_text(f'''class Tg < Formula
     end
   end
 
-{native_decoder_dep}
 {caveats}
 {service_block}
   def install
     bin.install "tg"
-    doc.install "LICENSE", "THIRD_PARTY_LICENSES"
+    doc.install "LICENSE"
     generate_completions_from_executable(bin/"tg", "completions")
   end
 

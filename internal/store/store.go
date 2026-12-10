@@ -5,11 +5,9 @@ package store
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,7 +30,7 @@ type Store struct {
 	snapshotMu     sync.Mutex
 	snapshotDir    string
 	snapshotLock   *os.File          // flock held while snapshotDir is in use
-	snapshotSource map[string]string // rel path -> file to read; "" means the live file
+	snapshotSource map[string]string // rel path -> private snapshot file
 }
 
 type entry struct {
@@ -101,8 +99,8 @@ func resolveRoot(dbDir string, ks *keys.KeyStore) (string, keys.KeyFile, error) 
 		}
 		return "", nil, fmt.Errorf("Source database directory does not exist: %s", dbDir)
 	}
-	home := os.Getenv("HOME")
-	if home == "" {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
 		return "", nil, errors.New("Cannot find home directory for source discovery")
 	}
 	candidates := paths.FindDBStorageDirs(home)
@@ -208,7 +206,11 @@ func (s *Store) Open(rel string) (*sqlcipher.Conn, error) {
 	if e.key == nil {
 		return nil, fmt.Errorf("No key for source database %s; run: %s", rel, s.keyRecovery)
 	}
-	page1, err := ReadPage1(e.path, rel)
+	src, err := s.readSource(rel, e.path)
+	if err != nil {
+		return nil, err
+	}
+	page1, err := ReadPage1(src, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -217,13 +219,6 @@ func (s *Store) Open(rel string) (*sqlcipher.Conn, error) {
 	}
 	var salt [16]byte
 	copy(salt[:], page1[:16])
-	src, live, err := s.readSource(rel, e.path)
-	if err != nil {
-		return nil, err
-	}
-	if live {
-		src = liveURI(src)
-	}
 	return s.openEncrypted(src, e.key, &salt, rel)
 }
 
@@ -260,31 +255,27 @@ func (s *Store) openEncrypted(path string, key *[32]byte, salt *[16]byte, rel st
 	return conn, nil
 }
 
-// readSource returns the file this command reads rel from: one validated
-// copy-on-write snapshot per database per command (see snapshot.go), so
-// connections share a snapshot and never attach to the live -shm, or the live
-// file where cloning is unsupported. live reports the latter.
-func (s *Store) readSource(rel, livePath string) (src string, live bool, err error) {
+// readSource saves one private snapshot per database for the lifetime of the store.
+func (s *Store) readSource(rel, livePath string) (string, error) {
 	s.snapshotMu.Lock()
 	defer s.snapshotMu.Unlock()
 	if src, ok := s.snapshotSource[rel]; ok {
-		return cmp.Or(src, livePath), src == "", nil
-	}
-	if !canClone {
-		s.snapshotSource[rel] = ""
-		return livePath, true, nil
+		return src, nil
 	}
 	if s.snapshotDir == "" {
-		if s.snapshotDir, s.snapshotLock, err = createSnapshotDir(); err != nil {
-			return "", false, err
+		dir, lock, err := createSnapshotDir()
+		if err != nil {
+			return "", err
 		}
+		s.snapshotDir, s.snapshotLock = dir, lock
 	}
-	clone, err := cloneDatabase(livePath, filepath.Join(s.snapshotDir, rel), rel)
+	target := filepath.Join(s.snapshotDir, rel)
+	src, err := snapshotDatabase(livePath, target, rel, cloneFile)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	s.snapshotSource[rel] = clone
-	return cmp.Or(clone, livePath), clone == "", nil
+	s.snapshotSource[rel] = src
+	return src, nil
 }
 
 // Close removes this command's snapshot clones.
@@ -294,22 +285,11 @@ func (s *Store) Close() error {
 	if s.snapshotDir == "" {
 		return nil
 	}
-	err := os.RemoveAll(s.snapshotDir)
-	// Closing drops the flock; the directory is already gone.
 	s.snapshotLock.Close()
+	err := os.RemoveAll(s.snapshotDir)
 	s.snapshotDir, s.snapshotLock = "", nil
 	return err
 }
-
-// liveURI opens path with readonly_shm=1, so SQLite never truncates,
-// rebuilds or writes the client's -shm; without a usable one it reads the WAL
-// into private memory instead.
-func liveURI(path string) string {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "readonly_shm=1"}
-	return u.String()
-}
-
-var errCloneUnsupported = errors.New("copy-on-write clone unsupported")
 
 func keySpec(key *[32]byte, salt *[16]byte) []byte {
 	spec := make([]byte, 0, 99)

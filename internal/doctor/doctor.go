@@ -8,9 +8,7 @@ package doctor
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
-	"strings"
 
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
@@ -41,7 +39,7 @@ func Run(e env.Env, o Options) render.DoctorReport {
 	ffmpeg, err := media.FFmpegPath(e)
 	r.tool("ffmpeg", ffmpeg, err)
 	decoder, err := voice.ResolveDecoder(e)
-	r.tool("voice decoder", decoder.Path, err)
+	r.tool("voice decoder", decoder.Label(), err)
 	ks, ksErr := keys.LoadKeyStore(o.KeysPath)
 	root := selectSource(e, o.DBDir, ks)
 	var kf keys.KeyFile
@@ -83,15 +81,13 @@ func (r *report) fact(label, detail string) { r.status(label, render.NoStatus, d
 
 func (r *report) process() {
 	label := dict.AppDisplayName + " process"
-	out, err := exec.Command("pgrep", "-x", dict.DesktopAppProcess()).Output()
+	pid, err := findClientPID(dict.DesktopAppProcess())
 	if err != nil {
-		r.status(label, render.StatusMissing, dict.AppDisplayName+" is not running.")
+		r.status(label, render.StatusMissing, err.Error())
 		return
 	}
-	line, _, _ := strings.Cut(string(out), "\n")
-	pid, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil {
-		r.status(label, render.StatusMissing, fmt.Sprintf("Invalid PID: %v", err))
+	if pid == 0 {
+		r.status(label, render.StatusMissing, dict.AppDisplayName+" is not running.")
 		return
 	}
 	r.status(label, render.StatusOK, fmt.Sprintf("pid %d", pid))

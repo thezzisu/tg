@@ -15,7 +15,7 @@ type queryFlags struct {
 	contains, not, rawContains, has       []string
 	limit, offset, maxCellChars           uint
 	order, match, format                  string
-	anonymous, official                   bool
+	anonymous, official, jsonMode         bool
 	// allRows is --all-time without --limit: every match is printed.
 	allRows bool
 }
@@ -34,7 +34,7 @@ func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
 		return fmt.Errorf("invalid --fields: %w", err)
 	}
 	out := query.Output{Fields: fields, MaxCellChars: int(f.maxCellChars), Loc: e.Loc}
-	if f.format == "json" {
+	if f.format == "json" || f.jsonMode {
 		out.Format = query.JSONLines
 	}
 	if err := out.Validate(); err != nil {
@@ -70,7 +70,6 @@ func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
 	defer st.Close()
 	rw := out.NewRowWriter(os.Stdout)
 	if err := query.Stream(st, o, rw.Write); err != nil {
-		// Rows already printed stay valid output; flush them before the error.
 		_ = rw.Close()
 		return err
 	}
@@ -78,7 +77,6 @@ func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
 		return err
 	}
 	if rw.Count() == 0 {
-		// JSON lines stay machine-readable: the note goes to stderr.
 		w := os.Stdout
 		if out.Format == query.JSONLines {
 			w = os.Stderr

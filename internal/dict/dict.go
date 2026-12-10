@@ -30,9 +30,13 @@ var (
 	AccountIDPrefix = decode(45, 34, 51, 62, 5)
 	// StickerMagic starts the upstream sticker container format.
 	StickerMagic = []byte(decode(45, 34, 61, 60))
-	// CipherConfigAnchor locates the cipher configuration in the Linux binary.
-	CipherConfigAnchor = []byte(decode(57, 53, 55, 116, 14, 63, 52, 57, 63, 52, 46, 116, 13, 25, 30, 24, 116, 25, 53, 52, 60, 51, 61, 116, 25, 51, 42, 50, 63, 40))
-	linuxConfigDir     = decode(116, 34, 45, 63, 57, 50, 59, 46)
+	// CipherConfigAnchor locates the cipher configuration in the desktop binary.
+	CipherConfigAnchor  = []byte(decode(57, 53, 55, 116, 14, 63, 52, 57, 63, 52, 46, 116, 13, 25, 30, 24, 116, 25, 53, 52, 60, 51, 61, 116, 25, 51, 42, 50, 63, 40))
+	linuxConfigDir      = decode(116, 34, 45, 63, 57, 50, 59, 46)
+	windowsDesktopStem  = decode(13, 63, 51, 34, 51, 52)
+	windowsVendorDir    = decode(14, 63, 52, 57, 63, 52, 46)
+	windowsConfigAppDir = decode(34, 45, 63, 57, 50, 59, 46)
+	windowsLastDirKey   = decode(17, 31, 3, 5, 22, 27, 9, 14, 5, 2, 13, 31, 27, 25, 18, 27, 14, 5, 28, 19, 22, 31, 5, 30, 19, 8)
 
 	// Message table columns.
 	MsgBodyColumn              = decode(55, 63, 41, 41, 59, 61, 63, 5, 57, 53, 52, 46, 63, 52, 46)
@@ -48,10 +52,18 @@ func BundleID() string { return containerID }
 
 // DesktopAppProcess is the client's process name on this platform.
 func DesktopAppProcess() string {
+	if runtime.GOOS == "windows" {
+		return windowsDesktopStem + ".exe"
+	}
 	if runtime.GOOS == "linux" {
 		return decode(45, 63, 57, 50, 59, 46)
 	}
 	return AppDisplayName
+}
+
+// DesktopEngineDLL is the Windows client DLL that houses the database engine.
+func DesktopEngineDLL() string {
+	return windowsDesktopStem + ".dll"
 }
 
 // RenderAppNames replaces the public cover name in text shown only to the
@@ -80,29 +92,9 @@ func linuxAccountFilesDir(home string) string {
 	return filepath.Join(home, "Documents", accountFilesDir)
 }
 
-// AccountFilesCandidateDirs lists where account directories live, the
-// platform's native location first.
-func AccountFilesCandidateDirs(home string) []string {
-	if runtime.GOOS == "linux" {
-		return []string{linuxAccountFilesDir(home), documentsAccountFilesDir(home)}
-	}
-	return []string{documentsAccountFilesDir(home), linuxAccountFilesDir(home)}
-}
-
 // AppSupportDir is the older macOS location of versioned account directories.
 func AppSupportDir(home string) string {
 	return filepath.Join(containerDataDir(home), "Library/Application Support", containerID)
-}
-
-// KVCommCandidateDirs lists where the client keeps its kvcomm cache, the
-// platform's native location first.
-func KVCommCandidateDirs(home string) []string {
-	mac := filepath.Join(containerDataDir(home), "Documents/app_data/net/kvcomm")
-	linux := filepath.Join(home, linuxConfigDir, "net/kvcomm")
-	if runtime.GOOS == "linux" {
-		return []string{linux, mac}
-	}
-	return []string{mac, linux}
 }
 
 var (

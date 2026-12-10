@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -131,6 +132,9 @@ func TestExportOwnerSender(t *testing.T) {
 // TestExportVoiceDecoder pins the external decoder protocol and the WAV
 // output it enables.
 func TestExportVoiceDecoder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake decoder uses /bin/sh")
+	}
 	t.Parallel()
 	e := newEnv(t)
 	bin := filepath.Join(e.Tmp, "bin")

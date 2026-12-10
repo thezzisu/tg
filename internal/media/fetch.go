@@ -74,14 +74,19 @@ func WritePrivate(dir, id string, img CachedImage) (string, error) {
 		return "", fmt.Errorf("cannot create %s: %w", dir, err)
 	}
 	p := filepath.Join(dir, id+"."+img.Ext)
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err == nil {
-		_, err = f.Write(img.Data)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-	}
+	tmp, err := paths.CreatePrivateTempFile(dir, ".tg-media-*.tmp")
 	if err != nil {
+		return "", fmt.Errorf("cannot write %s: %w", p, err)
+	}
+	tmpName := tmp.Name()
+	_, writeErr := tmp.Write(img.Data)
+	closeErr := tmp.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("cannot write %s: %w", p, err)
+	}
+	if err := paths.ReplaceFile(tmpName, p); err != nil {
+		_ = os.Remove(tmpName)
 		return "", fmt.Errorf("cannot write %s: %w", p, err)
 	}
 	return p, nil
@@ -120,12 +125,25 @@ func OpenCache(e env.Env, username, minMonth string) (*Cache, error) {
 }
 
 func newCache(e env.Env, base, username, minMonth string) *Cache {
-	chat := filepath.Join(base, "msg/attach", md5Hex(username))
+	chatHash := md5Hex(username)
+	chat := filepath.Join(base, "msg/attach", chatHash)
 	c := &Cache{env: e, base: base}
 	for _, m := range monthDirs(chat, minMonth) {
 		c.imageDirs = append(c.imageDirs, filepath.Join(m, "Img"))
 	}
 	c.videoDirs = monthDirs(filepath.Join(base, "msg/video"), minMonth)
+
+	fileStorage := filepath.Join(base, "FileStorage")
+	if isDir(fileStorage) {
+		fsChat := filepath.Join(fileStorage, "MsgAttach", chatHash)
+		for _, m := range monthDirs(fsChat, minMonth) {
+			for _, sub := range []string{"Img", "Image"} {
+				c.imageDirs = append(c.imageDirs, filepath.Join(m, sub))
+			}
+		}
+		c.imageDirs = append(c.imageDirs, monthDirs(filepath.Join(fileStorage, "Image"), minMonth)...)
+		c.videoDirs = append(c.videoDirs, monthDirs(filepath.Join(fileStorage, "Video"), minMonth)...)
+	}
 	return c
 }
 

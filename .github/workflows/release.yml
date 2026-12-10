@@ -21,7 +21,11 @@ jobs:
         run: test "$(uname -m)" = arm64
 
       - name: Build
-        run: go build -trimpath -ldflags=-s -o target/tg ./cmd/tg
+        env:
+          CGO_ENABLED: 0
+        run: |
+          mkdir -p target
+          go build -trimpath -ldflags=-s -o target/tg ./cmd/tg
 
       - name: Verify binary
         run: |
@@ -31,9 +35,9 @@ jobs:
       - name: Archive
         run: |
           mkdir -p archive
-          cp target/tg LICENSE THIRD_PARTY_LICENSES archive/
+          cp target/tg LICENSE archive/
           tar -C archive -czf tg-${{ github.ref_name }}-darwin-arm64.tar.gz \
-            tg LICENSE THIRD_PARTY_LICENSES
+            tg LICENSE
 
       - uses: actions/upload-artifact@v7
         with:
@@ -63,11 +67,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential \
-            ca-certificates \
             curl \
-            git \
-            libssl-dev
+            ca-certificates
 
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -78,7 +79,11 @@ jobs:
         run: test "$(uname -m)" = "${{ matrix.uname }}"
 
       - name: Build
-        run: go build -buildvcs=false -trimpath -ldflags=-s -o target/tg ./cmd/tg
+        env:
+          CGO_ENABLED: 0
+        run: |
+          mkdir -p target
+          go build -buildvcs=false -trimpath -ldflags=-s -o target/tg ./cmd/tg
 
       - name: Verify binary and glibc floor
         run: |
@@ -89,17 +94,52 @@ jobs:
       - name: Archive
         run: |
           mkdir -p archive
-          cp target/tg LICENSE THIRD_PARTY_LICENSES archive/
+          cp target/tg LICENSE archive/
           tar -C archive -czf tg-${{ github.ref_name }}-${{ matrix.target }}.tar.gz \
-            tg LICENSE THIRD_PARTY_LICENSES
+            tg LICENSE
 
       - uses: actions/upload-artifact@v7
         with:
           name: tg-${{ github.ref_name }}-${{ matrix.target }}
           path: tg-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
 
+  build-windows:
+    name: build (windows-x86_64)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+        run: |
+          New-Item -ItemType Directory -Force target | Out-Null
+          go build -buildvcs=false -trimpath -ldflags=-s -o target/tg.exe ./cmd/tg
+
+      - name: Verify and test
+        env:
+          CGO_ENABLED: 0
+          TG_BIN: ${{ github.workspace }}\target\tg.exe
+        run: |
+          target/tg.exe --help
+          go test -count=1 ./...
+
+      - name: Archive
+        run: Compress-Archive -Path target/tg.exe,LICENSE -DestinationPath tg-${{ github.ref_name }}-windows-x86_64.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tg-${{ github.ref_name }}-windows-x86_64
+          path: tg-${{ github.ref_name }}-windows-x86_64.zip
+
   release:
-    needs: [build-macos, build-linux]
+    needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,6 +154,8 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
-          files: tg-*.tar.gz
+          files: |
+            tg-*.tar.gz
+            tg-*.zip
           body_path: RELEASE_NOTES.md
           generate_release_notes: true

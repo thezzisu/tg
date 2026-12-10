@@ -1,10 +1,12 @@
 package e2e
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -33,7 +35,7 @@ func TestArgv(t *testing.T) {
 		e.run(t, retired, "x").mustFail(t, 2, retired)
 	}
 	e.run(t, "sessions", "--bogus").mustFail(t, 2, "--bogus")
-	e.run(t, "completions", "powershell").mustFail(t, 2)
+	e.run(t, "completions", "nushell").mustFail(t, 2)
 }
 
 // An unknown first argument is a session for `messages`, flags included.
@@ -200,6 +202,9 @@ func TestSkillInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation is unavailable for this Windows account: %v", err)
+		}
 		t.Fatal(err)
 	}
 	e.run(t, "skill", "install", "--dir", link).mustFail(t, 1, "is a symlink")
@@ -213,7 +218,7 @@ func TestCompletions(t *testing.T) {
 	e := newEnv(t)
 	for _, shell := range []string{"bash", "zsh", "fish"} {
 		r := e.run(t, "completions", shell).mustSucceed(t)
-		r.stdoutHas(t, "sessions", "messages", "export", "time-bucket")
+		r.stdoutHas(t, "__complete")
 		// The script must at least parse in its shell when that shell exists.
 		if path, err := exec.LookPath(shell); err == nil {
 			script := filepath.Join(e.Tmp, "tg."+shell)
@@ -225,6 +230,65 @@ func TestCompletions(t *testing.T) {
 			}
 		}
 	}
+	e.run(t, "completions", "powershell").mustSucceed(t).stdoutHas(t, "Register-ArgumentCompleter")
+	e.run(t, "__complete", "").mustSucceed(t).stdoutHas(t, "sessions", "messages", "export", "skills")
+	e.run(t, "__complete", "messages", "--").mustSucceed(t).stdoutHas(t, "--time-bucket", "--json")
+}
+
+func TestSkillsCLIAndJSON(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+
+	list := e.run(t, "skills").mustSucceed(t)
+	list.stdoutHas(t, "core", "export", "group-audit", "mcp-setup")
+	if list.Stdout != e.run(t, "skills", "list").mustSucceed(t).Stdout {
+		t.Error("`tg skills` differs from `tg skills list`")
+	}
+
+	core := e.run(t, "skills", "get", "core").mustSucceed(t)
+	core.stdoutHas(t, "# tg core", "references/commands.md", appName())
+	if strings.Contains(core.Stdout, "Telegram") {
+		t.Error("rendered core skill must not contain cover name")
+	}
+
+	ref := e.run(t, "skills", "get", "core", "--ref", "commands").mustSucceed(t)
+	ref.stdoutHas(t, "# Command Reference", "--json")
+	if strings.Contains(ref.Stdout, "# tg core") {
+		t.Error("--ref commands must print only the reference, not core SKILL.md")
+	}
+	if ref.Stdout != e.run(t, "skills", "get", "core", "--ref=references/commands.md").mustSucceed(t).Stdout {
+		t.Error("--ref stem differs from --ref=references/commands.md")
+	}
+
+	e.run(t, "skills", "get", "missing-skill").mustFail(t, 1, "Skill not found: missing-skill", "tg skills list")
+	e.run(t, "skills", "get", "core", "--full", "--ref", "commands").mustFail(t, 1, "--ref")
+
+	stubDir := filepath.Join(e.Tmp, "stub-skill")
+	e.run(t, "skills", "install", "--stub", "--dir", stubDir).mustSucceed(t)
+	stubBytes, err := os.ReadFile(filepath.Join(stubDir, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stubBytes), "tg skills get core") || strings.Contains(string(stubBytes), "Telegram") {
+		t.Errorf("unexpected installed stub:\n%s", stubBytes)
+	}
+
+	// Self-contained doctor --json reports built-in decoders with no external tools.
+	docJSON := e.run(t, fixtureArgs("doctor", "--json")...).mustSucceed(t)
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(docJSON.Stdout), &doc); err != nil {
+		t.Fatalf("doctor --json: %v\n%s", err, docJSON.Stdout)
+	}
+	docJSON.stdoutHas(t, `"built-in"`)
+
+	// Leading --json with default session shorthand (`tg --json <session>`) and `tg mcp call`.
+	msgJSON := e.run(t, fixtureArgs("--json", "tgid_bob", "--limit", "2")...).mustSucceed(t)
+	msgJSON.stdoutHas(t, `"success":true`, `"username":"tgid_bob"`, `"count":2`)
+
+	mcpCall := e.run(t, fixtureArgs("mcp", "call", "list_sessions", `{"query":"ali"}`)...).mustSucceed(t)
+	mcpCall.stdoutHas(t, `"isError":false`, `"tgid_alice"`, `"tgVersion"`)
+	e.run(t, fixtureArgs("mcp", "call", "drop_tables")...).mustFail(t, 1)
+	e.run(t, fixtureArgs("mcp", "call", "list_sessions", "not-json")...).mustFail(t, 2)
 }
 
 // keys is exercised only on paths that fail before touching any process:

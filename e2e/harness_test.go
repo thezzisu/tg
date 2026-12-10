@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -43,7 +44,11 @@ func run(m *testing.M) int {
 			return 2
 		}
 		defer os.RemoveAll(dir)
-		tgBin = filepath.Join(dir, "tg")
+		name := "tg"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		tgBin = filepath.Join(dir, name)
 		build := exec.Command("go", "build", "-o", tgBin, "../cmd/tg")
 		build.Stdout, build.Stderr = os.Stderr, os.Stderr
 		if err := build.Run(); err != nil {
@@ -91,10 +96,21 @@ func newEnv(t *testing.T) *Env {
 func (e *Env) environ() []string {
 	env := []string{
 		"HOME=" + e.Home,
+		"USERPROFILE=" + e.Home,
+		"APPDATA=" + filepath.Join(e.Home, "AppData", "Roaming"),
+		"LOCALAPPDATA=" + filepath.Join(e.Home, "AppData", "Local"),
 		"TMPDIR=" + e.Tmp,
 		"TZ=UTC",
 		"LANG=C.UTF-8",
 		"PATH=" + os.Getenv("PATH"),
+	}
+	if runtime.GOOS == "windows" {
+		for _, key := range []string{"SYSTEMROOT", "WINDIR", "COMSPEC"} {
+			if value := os.Getenv(key); value != "" {
+				env = append(env, key+"="+value)
+			}
+		}
+		env = append(env, "TEMP="+e.Tmp, "TMP="+e.Tmp)
 	}
 	return append(env, e.Extra...)
 }
@@ -178,6 +194,9 @@ func normalize(text string, extra ...string) string {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		if pairs[i] != "" {
 			text = strings.ReplaceAll(text, pairs[i], pairs[i+1])
+			if runtime.GOOS == "windows" {
+				text = strings.ReplaceAll(text, pairs[i+1]+`\`, pairs[i+1]+"/")
+			}
 		}
 	}
 	return text

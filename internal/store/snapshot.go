@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/xiaotianxt/tg/internal/keys"
-	"golang.org/x/sys/unix"
+	"github.com/xiaotianxt/tg/internal/paths"
 )
 
-// A snapshot is a copy-on-write clone of a live database and its WAL, taken
+// A snapshot is a private copy of a live database and its WAL, taken
 // without opening the live file in SQLite.
 //
 // Opening the live file, even read-only, attaches to the client's -shm
@@ -62,7 +62,7 @@ type walState struct {
 }
 
 func readWALState(path string) (walState, error) {
-	f, err := os.Open(path)
+	f, err := paths.OpenSharedRead(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return walState{}, nil
 	}
@@ -122,21 +122,15 @@ func statMain(path string) (mainState, error) {
 	return mainState{size: st.Size(), mtime: st.ModTime()}, nil
 }
 
-// cloneDatabase clones live and its WAL to target. It returns "" when the
-// filesystem cannot clone; a full copy is not a substitute, as it is slow
-// enough for the client to restart its WAL mid-copy and writes the whole
-// database on every command.
-func cloneDatabase(live, target, rel string) (string, error) {
+// snapshotDatabase retries when the client restarts its WAL while copying.
+func snapshotDatabase(live, target, rel string, copyFile func(string, string) error) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return "", fmt.Errorf("Cannot create a snapshot directory for %s: %w", rel, err)
 	}
 	for range snapshotAttempts {
-		ok, err := cloneOnce(live, target)
-		if errors.Is(err, errCloneUnsupported) {
-			return "", nil
-		}
+		ok, err := snapshotOnce(live, target, copyFile)
 		if err != nil {
-			return "", fmt.Errorf("Cannot snapshot %s: %w", rel, err)
+			return "", fmt.Errorf("Cannot snapshot %s: %w", rel, errors.Join(err, removeClone(target)))
 		}
 		if ok {
 			return target, nil
@@ -148,8 +142,8 @@ func cloneDatabase(live, target, rel string) (string, error) {
 	return "", fmt.Errorf("Cannot take a consistent snapshot of %s: the client rewrote it during %d attempts; retry the command", rel, snapshotAttempts)
 }
 
-// cloneOnce clones main then WAL and reports whether the pair is consistent.
-func cloneOnce(live, target string) (bool, error) {
+// snapshotOnce copies main then WAL and reports whether the pair is consistent.
+func snapshotOnce(live, target string, copyFile func(string, string) error) (bool, error) {
 	before, err := statMain(live)
 	if err != nil {
 		return false, err
@@ -166,13 +160,17 @@ func cloneOnce(live, target string) (bool, error) {
 	if w0.short {
 		return false, nil
 	}
-	if err := cloneFile(live, target); err != nil {
+	if err := copyFile(live, target); errors.Is(err, io.EOF) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
 	if testHookBetweenClones != nil {
 		testHookBetweenClones()
 	}
-	if err := cloneFile(live+"-wal", target+"-wal"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := copyFile(live+"-wal", target+"-wal"); errors.Is(err, io.EOF) {
+		return false, nil
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
 	w1, err := readWALState(target + "-wal")
@@ -182,6 +180,13 @@ func cloneOnce(live, target string) (bool, error) {
 	if !w0.equal(w1) {
 		return false, nil
 	}
+	if st, err := os.Lstat(live + "-journal"); err == nil && st.Size() > 0 {
+		return false, nil
+	}
+	current, err := readWALState(live + "-wal")
+	if err != nil || !current.equal(w1) {
+		return false, err
+	}
 	if w1.header != nil {
 		return validWALHeader(w1.header), nil
 	}
@@ -190,6 +195,30 @@ func cloneOnce(live, target string) (bool, error) {
 		return false, err
 	}
 	return before == after, nil
+}
+
+// copySnapshotFile takes a bounded copy even when a writer is appending.
+func copySnapshotFile(src, dst string) error {
+	in, err := paths.OpenSharedRead(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	st, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := paths.CreatePrivateFile(dst, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.CopyN(out, in, st.Size())
+	closeErr := out.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return nil
 }
 
 // testHookBetweenClones, when set by a test, runs between the main and WAL
@@ -220,13 +249,13 @@ const (
 // It first removes such leftovers.
 func createSnapshotDir() (string, *os.File, error) {
 	sweepSnapshotDirs(os.TempDir(), time.Now())
-	dir, err := os.MkdirTemp("", snapshotPrefix)
+	dir, err := paths.CreatePrivateTempDir(os.TempDir(), snapshotPrefix)
 	if err != nil {
 		return "", nil, fmt.Errorf("Cannot create a snapshot directory: %w", err)
 	}
 	lock, err := os.OpenFile(filepath.Join(dir, snapshotLock), os.O_CREATE|os.O_RDWR, 0o600)
 	if err == nil {
-		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		err = lockSnapshotFile(lock)
 		if err != nil {
 			lock.Close()
 		}
@@ -257,15 +286,15 @@ func sweepSnapshotDirs(tmp string, now time.Time) {
 			continue
 		}
 		dir := filepath.Join(tmp, e.Name())
-		lock, err := os.Open(filepath.Join(dir, snapshotLock))
+		lock, err := os.OpenFile(filepath.Join(dir, snapshotLock), os.O_RDWR, 0)
 		if err == nil {
-			held := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil
+			held := lockSnapshotFile(lock) != nil
 			if held {
 				lock.Close()
 				continue
 			}
-			os.RemoveAll(dir)
 			lock.Close()
+			os.RemoveAll(dir)
 			continue
 		}
 		if errors.Is(err, fs.ErrNotExist) {

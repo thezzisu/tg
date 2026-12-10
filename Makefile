@@ -5,7 +5,7 @@ TG ?= $(CURDIR)/target/tg
 all: check
 
 build:
-	go build -trimpath -o "$(TG)" ./cmd/tg
+	CGO_ENABLED=0 go build -trimpath -o "$(TG)" ./cmd/tg
 
 # Unit tests plus the black-box contracts in e2e/ against the built binary.
 check: build
@@ -16,7 +16,7 @@ check: build
 e2e: build
 	TG_BIN="$(TG)" go test -count=1 ./e2e/...
 
-# Linux cgo build in the release container image (needs docker).
+# Linux cross-architecture build and test in the release container image (needs docker).
 linux-check:
 	scripts/linux-check.sh
 

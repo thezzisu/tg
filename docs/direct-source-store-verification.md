@@ -21,8 +21,8 @@ footprint, and zero physical block-input operations with the OS page cache warm.
 Automatic source reads are capped at two worker connections; commands retain at
 most one contact connection, so the observed peak is three SQLite connections.
 
-The release binary was 8,470,576 bytes and the compressed macOS archive stream,
-including license notices, was 4,014,080 bytes.
+The earlier release binary was 8,470,576 bytes and the compressed macOS archive
+stream was 4,014,080 bytes.
 
 ## Correctness and disk signals
 
@@ -41,4 +41,4 @@ including license notices, was 4,014,080 bytes.
 - `otool -L` reports no sqlite, SQLCipher, crypto, or ssl dynamic library.
 - The release workflow builds both Linux architectures in Ubuntu 22.04,
   rejects GLIBC symbols newer than 2.35, rejects database/crypto dynamic
-  dependencies, and archives the project and third-party license notices.
+  dependencies, and archives the executable with the project license.

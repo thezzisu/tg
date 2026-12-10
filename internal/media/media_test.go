@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gen2brain/h265/hevc"
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
 )
@@ -383,6 +385,87 @@ func TestIndexRanking(t *testing.T) {
 	}
 }
 
+func TestFileStorageLayoutIsDiscoverable(t *testing.T) {
+	base := t.TempDir()
+	chatHash := md5Hex("session")
+	image := filepath.Join(base, "FileStorage", "Image", "2026-05")
+	thumb := filepath.Join(base, "FileStorage", "Image", "Thumb")
+	msgThumb := filepath.Join(base, "FileStorage", "MsgAttach", chatHash, "2026-05", "Thumb", "Img")
+	video := filepath.Join(base, "FileStorage", "Video", "2026-05")
+	messageFile := filepath.Join(base, "FileStorage", "File", "2026-05")
+	attachment := filepath.Join(base, "FileStorage", "MsgAttach", chatHash, "2026-05", "F")
+	imageAttachment := filepath.Join(base, "FileStorage", "MsgAttach", chatHash, "2026-05", "Img")
+	otherAttachment := filepath.Join(base, "FileStorage", "MsgAttach", md5Hex("other-chat"), "2026-05", "Img")
+	for _, dir := range []string{image, thumb, msgThumb, video, messageFile, attachment, imageAttachment, otherAttachment} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(image, "image-id.dat"):                   "image",
+		filepath.Join(thumb, "image-id.dat"):                   "thumbnail",
+		filepath.Join(msgThumb, "attached-image.dat"):          "thumbnail",
+		filepath.Join(video, "video-id.mp4"):                   "video",
+		filepath.Join(messageFile, "file.pdf"):                 "file",
+		filepath.Join(attachment, "attach.pdf"):                "attachment",
+		filepath.Join(imageAttachment, "attached-image.dat"):   "image",
+		filepath.Join(otherAttachment, "other-chat-image.dat"): "other-chat",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	index := LoadIndex(base, "session", []Category{Image, Video, File}, 2)
+	for _, test := range []struct {
+		category Category
+		id       string
+		want     string
+	}{
+		{Image, "image-id", filepath.Join(image, "image-id.dat")},
+		{Image, "attached-image", filepath.Join(imageAttachment, "attached-image.dat")},
+		{Video, "video-id", filepath.Join(video, "video-id.mp4")},
+		{File, "file", filepath.Join(messageFile, "file.pdf")},
+		{File, "attach", filepath.Join(attachment, "attach.pdf")},
+	} {
+		if got, ok := index.Find(test.category, test.id); !ok || got != test.want {
+			t.Errorf("Find(%s, %q) = %q, %v, want %q", test.category, test.id, got, ok, test.want)
+		}
+	}
+	if _, ok := index.Find(Image, "other-chat-image"); ok {
+		t.Error("session index matched another chat's MsgAttach image")
+	}
+	otherIndex := LoadIndex(base, "other-chat", []Category{Image}, 1)
+	if got, ok := otherIndex.Find(Image, "other-chat-image"); !ok || got != filepath.Join(otherAttachment, "other-chat-image.dat") {
+		t.Errorf("other session MsgAttach image = %q, %v", got, ok)
+	}
+
+	const cacheImgID = "00437c16256fa6f2316db8cffcc7dce0"
+	if err := os.WriteFile(filepath.Join(imageAttachment, cacheImgID+".dat"), pngHead, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := newCache(env.Env{}, base, "session", "")
+	if loc, err := cache.Find(cacheImgID, Original); err != nil || loc.Path != filepath.Join(imageAttachment, cacheImgID+".dat") {
+		t.Errorf("Cache.Find on FileStorage = %+v, %v", loc, err)
+	}
+
+	outDir := filepath.Join(t.TempDir(), "media-out")
+	img := CachedImage{MIME: "image/png", Ext: "png", Data: pngHead, Variant: "standard"}
+	if _, err := WritePrivate(outDir, cacheImgID, img); err != nil {
+		t.Fatalf("first WritePrivate: %v", err)
+	}
+	updated := []byte("updated-png")
+	img.Data = updated
+	img.Ext = "png"
+	p, err := WritePrivate(outDir, cacheImgID, img)
+	if err != nil {
+		t.Fatalf("second WritePrivate replacement failed: %v", err)
+	}
+	if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, updated) {
+		t.Fatalf("replaced WritePrivate content = %v, %v", got, err)
+	}
+}
+
 func TestPathStem(t *testing.T) {
 	cases := map[string]string{"report.pdf": "report", "a/b.pdf": "b", "a/b/": "b", ".hidden": ".hidden", "x.tar.gz": "x.tar", "..": "", "": ""}
 	for in, want := range cases {
@@ -410,7 +493,104 @@ func TestExportCachedSkipsUndecryptableV2(t *testing.T) {
 	}
 }
 
-// encodeTestHEVC needs ffmpeg with libx265; it reports false otherwise.
+// encodePureGoHEVC builds a real Annex B HEVC frame in pure Go (no external ffmpeg).
+func encodePureGoHEVC(t *testing.T, w, h int, chroma hevc.ChromaFormat, fullRange bool) []byte {
+	t.Helper()
+	enc, err := hevc.NewEncoder(hevc.EncoderOptions{
+		Width:  w,
+		Height: h,
+		QP:     20,
+		Chroma: chroma,
+		Color:  hevc.ColorDescription{Matrix: 6, FullRange: fullRange},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sw, sh := 1, 1
+	if chroma == hevc.Chroma420 {
+		sw, sh = 2, 2
+	} else if chroma == hevc.Chroma422 {
+		sw = 2
+	}
+	y := make([]uint8, w*h)
+	for i := range y {
+		y[i] = uint8(64 + (i % 128))
+	}
+	var cb, cr []uint8
+	cw := 0
+	if chroma != hevc.ChromaMono {
+		cw = w / sw
+		ch := h / sh
+		cb = make([]uint8, cw*ch)
+		cr = make([]uint8, cw*ch)
+		for i := range cb {
+			cb[i] = 100
+			cr[i] = 156
+		}
+	}
+	nals, err := enc.Encode(hevc.Frame{Y: y, Cb: cb, Cr: cr, StrideY: w, StrideC: cw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hevc.MarshalAnnexB(nals)
+}
+
+func TestBuiltInHEVCAndTGGFToJPEG(t *testing.T) {
+	if got := ResolveHEVCDecoder(env.Env{}); got != BuiltInHEVCDecoder {
+		t.Fatalf("default ResolveHEVCDecoder = %q, want %q", got, BuiltInHEVCDecoder)
+	}
+
+	cases := []struct {
+		name      string
+		w, h      int
+		chroma    hevc.ChromaFormat
+		fullRange bool
+	}{
+		{"420 limited range", 64, 48, hevc.Chroma420, false},
+		{"420 full range cropped", 66, 34, hevc.Chroma420, true},
+		{"444 full range", 40, 40, hevc.Chroma444, true},
+	}
+
+	var streams [][]byte
+	for _, c := range cases {
+		stream := encodePureGoHEVC(t, c.w, c.h, c.chroma, c.fullRange)
+		streams = append(streams, stream)
+
+		// Wrap inside a TGGF container and convert with no external ffmpeg.
+		tggf := slices.Concat(
+			dict.StickerMagic,
+			[]byte{0x08, 'a', 'b', 'c'},
+			binary.BigEndian.AppendUint32(nil, uint32(len(stream))),
+			stream,
+		)
+		jpgBytes, err := TGGFToJPEG(BuiltInHEVCDecoder, tggf)
+		if err != nil {
+			t.Fatalf("%s TGGFToJPEG: %v", c.name, err)
+		}
+		if DetectExt(jpgBytes) != "jpg" {
+			t.Fatalf("%s output is not jpg", c.name)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(jpgBytes))
+		if err != nil {
+			t.Fatalf("%s jpeg.Decode: %v", c.name, err)
+		}
+		if img.Bounds().Dx() != c.w || img.Bounds().Dy() != c.h {
+			t.Fatalf("%s bounds = %dx%d, want %dx%d", c.name, img.Bounds().Dx(), img.Bounds().Dy(), c.w, c.h)
+		}
+	}
+
+	results := HEVCsToJPEG(BuiltInHEVCDecoder, streams, 2)
+	if len(results) != len(streams) {
+		t.Fatalf("HEVCsToJPEG results = %d, want %d", len(results), len(streams))
+	}
+	for i, r := range results {
+		if r.Err != nil || DetectExt(r.JPEG) != "jpg" {
+			t.Fatalf("batch result %d: err=%v ext=%s", i, r.Err, DetectExt(r.JPEG))
+		}
+	}
+}
+
+// encodeTestHEVC needs an external ffmpeg with libx265; it reports false otherwise.
 func encodeTestHEVC(ffmpeg, size, pixFmt string) ([]byte, bool) {
 	out, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi",
 		"-i", "testsrc2=size="+size, "-frames:v", "1", "-pix_fmt", pixFmt, "-c:v", "libx265",
@@ -419,9 +599,9 @@ func encodeTestHEVC(ffmpeg, size, pixFmt string) ([]byte, bool) {
 }
 
 func TestHEVCBatchMatchesSingle(t *testing.T) {
-	ffmpeg, err := FFmpegPath(env.FromProcess())
+	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Skip(err)
+		t.Skip("external ffmpeg is unavailable")
 	}
 	var hevcs [][]byte
 	for _, c := range [][2]string{{"64x48", "yuv420p"}, {"66x34", "yuvj420p"}, {"40x40", "yuv444p"}} {

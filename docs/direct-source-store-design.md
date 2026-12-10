@@ -1,10 +1,8 @@
 # Direct Source Store Design
 
-Status: implemented. Independent CLI/interface, end-to-end, and
-security/release reviewers returned `PASS` on 2026-08-02 for the Rust 2.x
-implementation; tg 3.0 carries the same contract to Go (`internal/store` and
-`internal/sqlcipher`, see [`go-architecture.md`](go-architecture.md)). Module
-names below are the Go packages.
+Status: implemented in Go (`internal/store` and `internal/sqlcipher`, see
+[`go-architecture.md`](go-architecture.md)). The database reader uses private,
+encrypted per-command snapshots on macOS, Linux, and Windows.
 
 ## Decision
 
@@ -24,8 +22,8 @@ snapshots.
   `search`, `query`, `export`, and `doctor`.
 - Keep the existing FTS5 tokenizer compatibility layer and upstream indexes.
 - Stop creating or reading `~/.tg/decrypted` and `*.tg-pages` files.
-- Keep macOS arm64, Linux x86_64, and Linux arm64 release artifacts independent
-  of external SQLite, SQLCipher, OpenSSL, and libcrypto installations.
+- Keep macOS, Linux, and Windows release artifacts independent of external
+  SQLite, SQLCipher, and crypto library installations.
 - Fail closed instead of returning partial or known-stale results.
 
 ## Non-goals
@@ -79,8 +77,9 @@ func (s *Store) Close() error // removes this command's snapshot clones
 ```
 
 There is no interface type because there is one implementation.
-`internal/sqlcipher.Conn` is the minimal cgo binding (prepare, bind, step,
-column reads); SQLite open flags and `query_only` enforce the safety property.
+`internal/sqlcipher.Conn` wraps the embedded SQLCipher WebAssembly module
+(prepare, bind, step, column reads); SQLite open flags and `query_only` enforce
+the safety property.
 
 ### Interface contract
 
@@ -124,19 +123,19 @@ operation; they never contain key material.
 1. Look up the exact catalog entry; arbitrary paths and `..` are not joined.
 2. Read the 16-byte page salt from that source database rather than trusting a
    duplicated JSON value.
-3. Open the real path with `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX`.
-   Do not pass a URI and never set `immutable=1`.
+3. Open the private snapshot path with `SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX`.
+   Do not set `immutable=1`.
 4. Build a 99-byte SQLCipher keyspec:
    `x'` + 64 key hex bytes + 32 salt hex bytes + `'`.
-5. Call the vendored `sqlite3_key` through cgo, then clear the keyspec
-   buffer. Passing the raw 48 bytes directly is forbidden because SQLCipher
-   would interpret them as a passphrase and run PBKDF2 again.
+5. Set the SQLCipher key pragma, then clear the keyspec buffer. Passing the raw
+   48 bytes directly is forbidden because SQLCipher would interpret them as a
+   passphrase and run PBKDF2 again.
 6. Set `cipher_compatibility = 4`, `query_only = ON`, and
    `temp_store = MEMORY` before reading database pages.
 7. Execute `BEGIN` and read `sqlite_schema`. This both validates the key/cipher
    format and pins that database's SQLite snapshot for the active transaction.
-   On macOS steps 3–7 run only on a validated clone; the live file is never
-   opened in SQLite (see the WAL contract below).
+   Steps 3–7 run only on a validated snapshot; the live file is never opened
+   in SQLite (see the WAL contract below).
 8. Return the connection with that read transaction active. Reader packages
    may prepare and run queries but must not execute transaction-control SQL.
    Closing the connection ends the transaction.
@@ -153,12 +152,10 @@ an actionable instruction to run `tg keys` where appropriate.
 
 ## SQLCipher dependency
 
-`internal/sqlcipher` compiles the vendored SQLCipher 4.14.0 amalgamation
-(SQLite 3.51.3) with cgo, with FTS5 enabled and extension loading omitted. The
-crypto provider is the system CommonCrypto on macOS and OpenSSL's libcrypto,
-linked statically, on Linux, so no artifact depends on an external
-sqlite/sqlcipher/crypto/ssl shared library or on the runner's `libcrypto.so`
-ABI.
+`internal/sqlcipher` embeds SQLCipher 4.14.0 (SQLite 3.51.3) as a WebAssembly
+module with FTS5 enabled and extension loading omitted. The Go wrapper runs it
+with wazero. Builds use `CGO_ENABLED=0` and do not depend on platform crypto
+libraries.
 
 This does not make Linux artifacts fully static: they retain the platform libc
 dependency. Linux releases target glibc 2.35 or newer, are built and smoked in
@@ -166,9 +163,6 @@ native-architecture Ubuntu 22.04 containers, and must not import a newer GLIBC
 symbol. They are also smoked on the current Ubuntu runner. The support claim is
 explicitly “no external sqlite/sqlcipher/crypto/ssl dependency,” not “runs on
 every Linux distribution.”
-
-The release archive must include the project license plus SQLCipher, OpenSSL,
-Go, and Go module notices. It must not claim FIPS compliance.
 
 ## WAL and filesystem contract
 
@@ -194,15 +188,16 @@ that pin was the connection that truncated the `-shm`. Earlier still, long
 reads on the live file blocked checkpoints, and the client also dropped
 messages then.
 
-So on macOS each command's first `open` of a database takes a snapshot from
+So each command's first `open` of a database takes a snapshot from
 file bytes alone (`internal/store/snapshot.go`):
 
 1. `lstat` the main file; a non-empty `-journal` means a rollback write is in
    progress, so retry.
 2. Read the live WAL header (32 bytes), or note that the WAL is missing or
    empty; a 1–31 byte WAL is a header write in progress, so retry.
-3. `clonefile` the main file, then the `-wal`, into a per-command temporary
-   directory.
+3. Copy the main file, then the `-wal`, into a per-command private temporary
+   directory. macOS uses `clonefile` and Linux uses a reflink when supported.
+   Windows and unsupported filesystems use bounded byte copies.
 4. Require the cloned WAL header to equal step 2's byte for byte and to be
    valid (magic, version, page size, checksum): SQLite silently ignores a WAL
    with an invalid header and would read the main file alone.
@@ -221,27 +216,21 @@ from the cloned WAL alone. `TestCloneUnderConcurrentWriter` takes snapshots
 while a writer commits and checkpoints continuously; with validation disabled
 it reads a corrupt clone within milliseconds.
 
-A clone is copy-on-write and stays encrypted. The command holds an `flock` on
-`.lock` in its snapshot directory and removes the directory when its `Store`
-closes; a command creating a snapshot directory removes others older than ten
-minutes whose lock is free, which a killed command leaves behind. Clones are
-not cached across commands: a lingering clone keeps old blocks and fragments
-the live file, and checking that it is current costs about as much as cloning.
+A snapshot stays encrypted. The command locks `.lock` in its private snapshot
+directory and removes that directory when its `Store` closes; a command
+creating a snapshot directory removes others older than ten minutes whose lock
+is free. Copies are not cached across commands.
 
-Where `clonefile` is unsupported (Linux, a non-APFS volume, or a source on
-another volume than the temporary directory) reads stay on the live file,
-opened with `readonly_shm=1` so SQLite never truncates or writes the live
-`-shm`; without a usable one it reads the WAL into private memory. A full copy
-is no substitute: it is slow enough for the client to restart its WAL mid-copy
-and writes the whole database on every command. Long reads there still block
-checkpoints.
+SQLite opens only the private copy, and creates its WAL index only in the
+private snapshot directory. The live database, WAL, and `-shm` are never opened
+by SQLite.
 
 The promise is:
 
 - no tg-owned plaintext database or persistent page cache; the only copies are
   the encrypted per-command clones above;
-- no writes to, and on macOS no SQLite connection to, any file under the
-  source directory;
+- no writes to, and no SQLite connection to, any file under the source
+  directory;
 - if a consistent snapshot cannot be established, fail instead of reading the
   live file or only the base database.
 
@@ -395,8 +384,8 @@ new approved design.
 | Disk | no `~/.tg/decrypted`, `*.tg-pages`, or new tg-owned DB after all reads |
 | macOS artifact | `otool -L` has no sqlite/sqlcipher/crypto/ssl dylib |
 | Linux artifacts | native x86_64/arm64 Ubuntu 22.04 build and smoke; no GLIBC symbol newer than 2.35; `ldd`/`readelf` has no sqlite/sqlcipher/crypto/ssl dependency |
-| Provider | one vendored SQLCipher amalgamation; SQLCipher version nonempty; FTS5 enabled |
-| Release | archive contains project, SQLCipher, OpenSSL, Go, and Go module license notices |
+| Windows artifact | native Windows x86_64 build, full tests, and `tg.exe --help` |
+| Provider | embedded SQLCipher WASM module; FTS5 enabled; build works with cgo disabled |
 
 `make check` (gofmt, `go vet`, unit tests, and the `e2e/` contract suite
 against the built binary), release builds, CLI help, and Homebrew smoke tests

@@ -9,8 +9,6 @@ import (
 	"github.com/xiaotianxt/tg/internal/keys"
 )
 
-const capturedMaterialLen = 32
-
 // writePrivateNewFile creates path exclusively with mode 0600, writes
 // content, and fsyncs it. It fails if the path already exists, so a stale or
 // attacker-planted file is never reused.

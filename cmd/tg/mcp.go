@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -14,6 +19,11 @@ import (
 	"github.com/xiaotianxt/tg/internal/mcp/tools"
 	"github.com/xiaotianxt/tg/internal/tgtime"
 )
+
+// errSilentExit signals that an error payload was already printed (for example
+// `tg mcp call` returning a tool's structured isError JSON), so main exits 1
+// without printing a second `error:` line.
+var errSilentExit = errors.New("tool returned isError")
 
 // mcpRegistry builds the tool registry over the source flags.
 func mcpRegistry(e env.Env, src *sourceFlags) mcp.BuildRegistry {
@@ -32,6 +42,44 @@ func runMCPStdio(e env.Env, src *sourceFlags, remotePolicy bool) error {
 	ctx, stop := signalContext()
 	defer stop()
 	return mcp.Stdio(ctx, e, mcp.StdioOptions{RemotePolicy: remotePolicy, Version: version, Build: mcpRegistry(e, src)}, os.Stdin, os.Stdout)
+}
+
+func runMCPCall(e env.Env, src *sourceFlags, remotePolicy bool, args []string) error {
+	toolName := args[0]
+	rawArgs := json.RawMessage("{}")
+	if len(args) == 2 {
+		var data []byte
+		if args[1] == "-" {
+			var err error
+			data, err = io.ReadAll(os.Stdin)
+			if err != nil {
+				return fmt.Errorf("failed to read arguments from stdin: %w", err)
+			}
+		} else {
+			data = []byte(args[1])
+		}
+		trimmed := bytes.TrimSpace(data)
+		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+			return usageError{errors.New("tool arguments must be a valid JSON object")}
+		}
+		rawArgs = json.RawMessage(trimmed)
+	}
+	ctx, stop := signalContext()
+	defer stop()
+	isToolErr, err := mcp.Call(ctx, e, mcp.CallOptions{
+		RemotePolicy: remotePolicy,
+		Version:      version,
+		Build:        mcpRegistry(e, src),
+		Tool:         toolName,
+		Arguments:    rawArgs,
+	}, os.Stdout)
+	if err != nil {
+		return err
+	}
+	if isToolErr {
+		return errSilentExit
+	}
+	return nil
 }
 
 // runMCPInit converts the already syntax-checked address flags.

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/xiaotianxt/tg/internal/sqlcipher"
-	"golang.org/x/sys/unix"
 )
 
 func openRW(t *testing.T, path string) *sqlcipher.Conn {
@@ -129,9 +128,6 @@ func checkClone(t *testing.T, clone string) error {
 // WAL many times per second. Every snapshot that validates must be a single
 // committed state.
 func TestCloneUnderConcurrentWriter(t *testing.T) {
-	if !canClone {
-		t.Skip("copy-on-write clones unsupported on this platform")
-	}
 	live, w := newWALDB(t)
 	// Real clones take microseconds; a millisecond gap makes WAL restarts
 	// land between the two clones often enough to exercise validation.
@@ -178,7 +174,7 @@ func TestCloneUnderConcurrentWriter(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for i := 0; time.Now().Before(deadline); i++ {
 		target := filepath.Join(dir, fmt.Sprint(i), "live.db")
-		clone, err := cloneDatabase(live, target, "live.db")
+		clone, err := snapshotDatabase(live, target, "live.db", copySnapshotFile)
 		if err != nil {
 			if !strings.Contains(err.Error(), "Cannot take a consistent snapshot") {
 				t.Fatal(err)
@@ -226,12 +222,12 @@ func TestSweepSnapshotDirs(t *testing.T) {
 	running := mk(snapshotPrefix+"running", true, old)
 	other := mk("unrelated-old", false, old)
 
-	held, err := os.Open(filepath.Join(running, snapshotLock))
+	held, err := os.OpenFile(filepath.Join(running, snapshotLock), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if err := unix.Flock(int(held.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := lockSnapshotFile(held); err != nil {
 		t.Fatal(err)
 	}
 
@@ -244,11 +240,9 @@ func TestSweepSnapshotDirs(t *testing.T) {
 	}
 }
 
-// TestLiveURI opens a live database the way platforms without clones do: the
-// URI must survive characters SQLite's URI parser treats specially, and a
-// readonly_shm connection must still see rows committed only to the WAL.
-func TestLiveURI(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "a b?#%中")
+// TestCopiedWAL opens a private copy and verifies a row committed only to the WAL.
+func TestCopiedWAL(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a b#%中")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +253,11 @@ func TestLiveURI(t *testing.T) {
 	exec(t, w, "CREATE TABLE meta(n INTEGER)")
 	exec(t, w, "INSERT INTO meta VALUES (42)")
 
-	r, err := sqlcipher.Open(liveURI(path), sqlcipher.OpenOptions{ReadOnly: true})
+	copyPath, err := snapshotDatabase(path, filepath.Join(t.TempDir(), "a b#%中", "copy.db"), "live.db", copySnapshotFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := sqlcipher.Open(copyPath, sqlcipher.OpenOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}

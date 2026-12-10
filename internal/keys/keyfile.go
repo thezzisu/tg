@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/xiaotianxt/tg/internal/paths"
 )
 
 // PageSize is the SQLCipher page size of every source database.
@@ -56,7 +58,7 @@ func CollectSourceDatabases(root string) ([]SourceDatabase, error) {
 
 // ReadPage1 reads the first page of a database file.
 func ReadPage1(path, label string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := paths.OpenSharedRead(path)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot open source database %s: %w", label, err)
 	}
@@ -82,8 +84,8 @@ func readPrivate(path string) ([]byte, bool, error) {
 	if !st.Mode().IsRegular() {
 		return nil, false, fmt.Errorf("Keys path is not a regular file: %s", path)
 	}
-	if st.Mode().Perm()&0o077 != 0 {
-		return nil, false, fmt.Errorf("Keys file must not be accessible by group or others: %s", path)
+	if err := paths.CheckPrivateAccess(path, st, 0o700); err != nil {
+		return nil, false, fmt.Errorf("Keys file is not private: %w", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

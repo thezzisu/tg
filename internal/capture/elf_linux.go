@@ -15,8 +15,6 @@ import (
 // data pointer. Instruction decoding validates every candidate; the ELF is
 // only read, never executed.
 
-const hookFingerprintLen = 16
-
 var (
 	x8664LeaRSI = [3]byte{0x48, 0x8d, 0x35}
 	x8664LeaRDI = [3]byte{0x48, 0x8d, 0x3d}
@@ -34,12 +32,6 @@ type hookLocation struct {
 	fileOffset      uint64
 	virtualAddress  uint64
 	codeFingerprint [hookFingerprintLen]byte
-}
-
-type sectionData struct {
-	address    uint64
-	fileOffset uint64
-	data       []byte
 }
 
 // findHook parses the desktop client binary, locates the account-material

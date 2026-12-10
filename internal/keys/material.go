@@ -3,7 +3,6 @@ package keys
 import (
 	"bytes"
 	"fmt"
-	"os"
 )
 
 // materialMagic prefixes a key_material.bin file and carries its version.
@@ -40,12 +39,9 @@ func (m *Material) Wipe() {
 // (wrong magic or length), so a corrupt cache is reported rather than
 // silently ignored.
 func LoadMaterial(path string) (*Material, bool, error) {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("Cannot read key material %s: %w", path, err)
+	data, present, err := readPrivate(path)
+	if err != nil || !present {
+		return nil, present, err
 	}
 	defer clear(data)
 	if len(data) != len(materialMagic)+materialLen || !bytes.HasPrefix(data, materialMagic) {

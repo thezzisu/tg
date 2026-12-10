@@ -1,7 +1,7 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package store
 
-const canClone = false
-
-func cloneFile(src, dst string) error { return errCloneUnsupported }
+func cloneFile(src, dst string) error {
+	return copySnapshotFile(src, dst)
+}
