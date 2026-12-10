@@ -27,10 +27,8 @@ archives:
         formats: [zip]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
-      - README.md
       - LICENSE
-      - internal/sqlcipher/LICENSE
-      - internal/voice/LICENSE
+      - THIRD_PARTY_NOTICES
 
 checksum:
   name_template: checksums.txt

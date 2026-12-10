@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to release (e.g. v2.0.0)'
+        description: 'Existing tag to release (e.g. v2.0.1)'
         required: true
         type: string
 
@@ -47,6 +47,47 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Generate THIRD_PARTY_NOTICES
+        run: |
+          go mod download
+          {
+            printf 'THIRD-PARTY SOFTWARE NOTICES AND INFORMATION\n'
+            printf '============================================\n\n'
+            printf 'This distribution embeds third-party WebAssembly components and Go modules\n'
+            printf 'subject to the following copyright notices, licenses, and disclaimers.\n'
+
+            for wasm_lic in wasm/sqlcipher/LICENSE wasm/silk/LICENSE; do
+              printf '\n================================================================================\n\n'
+              cat "$wasm_lic"
+            done
+
+            for target in "linux amd64" "linux arm64" "darwin arm64" "windows amd64"; do
+              GOOS=${target% *} GOARCH=${target#* } go list -deps \
+                -f '{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}} {{.Module.Dir}}{{end}}' ./cmd/tg
+            done | sort -u | while read -r mod dir; do
+              [[ -n "$mod" && -d "$dir" ]] || continue
+              printf '\n================================================================================\n\n'
+              printf '%s\n' "$mod"
+              found=0
+              for f in "$dir"/*; do
+                base=$(basename "$f")
+                case "${base,,}" in
+                  license*|copying*|notice*|patents*)
+                    [[ -f "$f" ]] || continue
+                    found=1
+                    printf '\n--- %s ---\n\n' "$base"
+                    cat "$f"
+                    printf '\n'
+                    ;;
+                esac
+              done
+              if [[ "$found" -eq 0 ]]; then
+                echo "Missing license file for $mod in $dir" >&2
+                exit 1
+              fi
+            done
+          } > THIRD_PARTY_NOTICES
+          test -s THIRD_PARTY_NOTICES
       - name: Build archives
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -58,6 +99,14 @@ jobs:
         run: |
           test "$(dist/tg_linux_amd64_v1/tg --version)" = "tg $RELEASE_TAG"
           (cd dist && sha256sum --check checksums.txt)
+          for archive in dist/*.tar.gz; do
+            entries=$(tar -tzf "$archive" | sort | tr '\n' ' ')
+            test "$entries" = "LICENSE THIRD_PARTY_NOTICES tg "
+          done
+          for archive in dist/*.zip; do
+            entries=$(unzip -Z1 "$archive" | sort | tr '\n' ' ')
+            test "$entries" = "LICENSE THIRD_PARTY_NOTICES tg.exe "
+          done
           flags=(--latest)
           if [[ "$RELEASE_TAG" == v0.* || "$RELEASE_TAG" == *-* ]]; then
             flags=(--prerelease --latest=false)

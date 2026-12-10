@@ -3,6 +3,7 @@
 /target/
 /export/
 /exported/
+/THIRD_PARTY_NOTICES
 *.db
 *.db-shm
 *.db-wal
