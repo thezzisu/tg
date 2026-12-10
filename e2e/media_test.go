@@ -271,14 +271,18 @@ func TestForwardedRecordMediaQueryAndExport(t *testing.T) {
 
 	// Lay out V2-encrypted Rec/<recDirName>/Img/{2, 2_t, 3_0_t} and F/1/spec.pdf.
 	accountBase := filepath.Join(accountParent, acctFolder)
-	kvDirs := paths.KVCommCandidateDirsForAccount(e.Home, accountBase)
-	if len(kvDirs) == 0 {
-		t.Fatal("no kvcomm candidate dirs")
+	kvDir := filepath.Join(accountBase, "net", "kvcomm")
+	if runtime.GOOS != "windows" {
+		kvDirs := paths.KVCommCandidateDirsForAccount(e.Home, accountBase)
+		if len(kvDirs) == 0 {
+			t.Fatal("no kvcomm candidate dirs")
+		}
+		kvDir = kvDirs[0]
 	}
-	if err := os.MkdirAll(kvDirs[0], 0o700); err != nil {
+	if err := os.MkdirAll(kvDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(kvDirs[0], fmt.Sprintf("key_%d_0_1_1700000000_1_3600_input.statistic", kvCode)), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(kvDir, fmt.Sprintf("key_%d_0_1_1700000000_1_3600_input.statistic", kvCode)), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
