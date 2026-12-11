@@ -38,12 +38,37 @@ type ForwardedStickerRecord struct {
 	Sticker    decode.ForwardedSticker
 }
 
-// ForwardedMedia holds all embedded images, videos, and stickers extracted
-// from a session's messages for `tg media` lookup.
+// TopLevelImageRecord pairs one top-level image attachment with its integrity
+// bounds from message XML.
+type TopLevelImageRecord struct {
+	ID        string
+	FullMD5   string
+	HDSize    uint64
+	DataSize  uint64
+	RawSize   uint64
+	ThumbSize uint64
+}
+
+// TopLevelVideoRecord pairs one top-level video attachment with its integrity
+// bounds from message XML.
+type TopLevelVideoRecord struct {
+	ID        string
+	FullMD5   string
+	RawMD5    string
+	DataSize  uint64
+	RawSize   uint64
+	ThumbSize uint64
+}
+
+// ForwardedMedia holds all top-level and embedded images, videos, and stickers
+// extracted from a session's messages for `tg media` lookup and integrity
+// verification.
 type ForwardedMedia struct {
-	Images   []ForwardedImageRecord
-	Videos   []ForwardedVideoRecord
-	Stickers []ForwardedStickerRecord
+	TopImages []TopLevelImageRecord
+	TopVideos []TopLevelVideoRecord
+	Images    []ForwardedImageRecord
+	Videos    []ForwardedVideoRecord
+	Stickers  []ForwardedStickerRecord
 }
 
 // ReadForwardedImages scans a session's forwarded chat-history rows (newest
@@ -57,13 +82,13 @@ func ReadForwardedImages(st *store.Store, username string, jobs int) ([]Forwarde
 	return m.Images, nil
 }
 
-// ReadForwardedMedia scans a session's forwarded chat-history and sticker rows
-// (newest first) via decode.ExtractAttachments, extracting every embedded
-// image, video, and sticker item together with its Rec attachment directory.
+// ReadForwardedMedia scans a session's media and forwarded chat-history rows
+// (newest first) via decode.ExtractAttachments, extracting integrity bounds and
+// Rec attachment directories for `tg media`.
 func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMedia, error) {
 	rows, err := ReadSession(st, username, jobs, SessionOptions{
 		ScanOptions: ScanOptions{
-			BodyLike:    []string{"<recorditem", "<emoji"},
+			BodyLike:    []string{"<recorditem", "<emoji", "<img", "<video"},
 			BodyLikeAny: true,
 			Order:       Newest,
 		},
@@ -93,10 +118,13 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 		hasForwarded := false
 		keep := false
 		for _, a := range atts {
-			if a.Forwarded && (a.Kind == decode.AttachmentImage || a.Kind == decode.AttachmentVideo || a.Kind == decode.AttachmentSticker) {
+			switch {
+			case a.Forwarded && (a.Kind == decode.AttachmentImage || a.Kind == decode.AttachmentVideo || a.Kind == decode.AttachmentSticker):
 				hasForwarded = true
 				keep = true
-			} else if !a.Forwarded && a.Kind == decode.AttachmentSticker && a.FullMD5 != "" {
+			case !a.Forwarded && a.Kind == decode.AttachmentSticker && a.FullMD5 != "":
+				keep = true
+			case !a.Forwarded && (a.Kind == decode.AttachmentImage || a.Kind == decode.AttachmentVideo) && a.ID != "":
 				keep = true
 			}
 		}
@@ -139,6 +167,24 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 		}
 		for _, a := range p.attachments {
 			switch {
+			case !a.Forwarded && a.Kind == decode.AttachmentImage && a.ID != "":
+				out.TopImages = append(out.TopImages, TopLevelImageRecord{
+					ID:        a.ID,
+					FullMD5:   a.FullMD5,
+					HDSize:    a.HDSize,
+					DataSize:  a.DataSize,
+					RawSize:   a.RawSize,
+					ThumbSize: a.ThumbSize,
+				})
+			case !a.Forwarded && a.Kind == decode.AttachmentVideo && a.ID != "":
+				out.TopVideos = append(out.TopVideos, TopLevelVideoRecord{
+					ID:        a.ID,
+					FullMD5:   a.FullMD5,
+					RawMD5:    a.RawMD5,
+					DataSize:  a.DataSize,
+					RawSize:   a.RawSize,
+					ThumbSize: a.ThumbSize,
+				})
 			case a.Forwarded && a.Kind == decode.AttachmentImage && a.ID != "":
 				out.Images = append(out.Images, ForwardedImageRecord{
 					CreateTime: p.createTime,

@@ -23,7 +23,7 @@ func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode boo
 	}
 	if jsonMode {
 		mediaItems := make([]map[string]any, 0, len(r.Media))
-		writtenCount, unavailableCount := 0, 0
+		writtenCount, unavailableCount, remoteCount := 0, 0, 0
 		for _, m := range r.Media {
 			item := map[string]any{
 				"status":   m.Kind.StatusString(),
@@ -59,12 +59,15 @@ func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode boo
 			if m.Duration > 0 {
 				item["duration"] = m.Duration
 			}
-			if m.Kind == export.MediaWritten {
+			switch m.Kind {
+			case export.MediaWritten:
 				writtenCount++
 				item["index"] = m.Index
 				item["name"] = filepath.Base(m.Path)
 				item["path"] = m.Path
-			} else {
+			case export.MediaRemoteOnly:
+				remoteCount++
+			default:
 				unavailableCount++
 				if m.Index > 0 {
 					item["index"] = m.Index
@@ -76,13 +79,14 @@ func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode boo
 			mediaItems = append(mediaItems, item)
 		}
 
+		localTotal := writtenCount + unavailableCount
 		status := "complete"
 		if unavailableCount > 0 {
 			status = "partial"
 		}
 		mediaStatus := "none"
 		switch {
-		case len(r.Media) == 0:
+		case localTotal == 0:
 			mediaStatus = "none"
 		case unavailableCount == 0:
 			mediaStatus = "complete"
@@ -96,18 +100,22 @@ func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode boo
 		for i, f := range r.Files {
 			files[i] = map[string]string{"format": f.Format, "path": f.Path}
 		}
-		return render.WriteJSON(os.Stdout, map[string]any{
+		payload := map[string]any{
 			"status":            status,
 			"media_status":      mediaStatus,
 			"username":          r.Username,
 			"display_name":      r.DisplayName,
 			"messages":          r.Messages,
 			"media_count":       writtenCount,
-			"media_total":       len(r.Media),
+			"media_total":       localTotal,
 			"media_unavailable": unavailableCount,
 			"media":             mediaItems,
 			"files":             files,
-		})
+		}
+		if remoteCount > 0 {
+			payload["media_remote"] = remoteCount
+		}
+		return render.WriteJSON(os.Stdout, payload)
 	}
 
 	w := bufio.NewWriter(os.Stdout)

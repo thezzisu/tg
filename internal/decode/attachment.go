@@ -47,12 +47,15 @@ type Attachment struct {
 	DataType     int64
 	ID           string
 	FullMD5      string
+	RawMD5       string
 	ThumbFullMD5 string
 	DataID       string
 	Title        string
 	StoredName   string
 	Ext          string
+	HDSize       uint64
 	DataSize     uint64
+	RawSize      uint64
 	ThumbSize    uint64
 	Duration     uint32
 	Sticker      StickerInfo
@@ -208,20 +211,32 @@ func topLevelImageAttachment(clean string, packed []byte) Attachment {
 	id := topLevelMediaID(clean, packed)
 	info := ParseImageInfo(clean)
 	return Attachment{
-		Kind:     AttachmentImage,
-		ID:       id,
-		DataSize: info.RawLength,
+		Kind:      AttachmentImage,
+		ID:        id,
+		FullMD5:   info.MD5,
+		HDSize:    info.HDLength,
+		DataSize:  info.Length,
+		RawSize:   info.RawLength,
+		ThumbSize: info.ThumbLength,
 	}
 }
 
 func topLevelVideoAttachment(clean string, packed []byte) Attachment {
 	id := topLevelMediaID(clean, packed)
 	info := ParseVideoInfo(clean)
+	size := info.Length
+	if size == 0 {
+		size = info.RawVideoLength
+	}
 	return Attachment{
-		Kind:     AttachmentVideo,
-		ID:       id,
-		DataSize: info.RawVideoLength,
-		Duration: info.PlayLength,
+		Kind:      AttachmentVideo,
+		ID:        id,
+		FullMD5:   info.MD5,
+		RawMD5:    info.RawMD5,
+		DataSize:  size,
+		RawSize:   info.RawVideoLength,
+		ThumbSize: info.ThumbLength,
+		Duration:  info.PlayLength,
 	}
 }
 
@@ -289,16 +304,16 @@ func extractAppOrForwardedAttachments(localType int64, clean string, packed []by
 		case 6, 62:
 			return []Attachment{topLevelFileAttachment(localType, trimmed, packed)}
 		case 51:
-			if IsShortVideoAppMessage(trimmed) {
-				return []Attachment{{Kind: AttachmentRemoteVideo}}
+			if info, ok := ParseShortVideoFeedInfo(trimmed); ok && info.IsVideo() {
+				return []Attachment{{Kind: AttachmentRemoteVideo, Title: firstNonBlank(info.Title, info.Description, info.Nickname)}}
 			}
 		}
 	}
 	if isFileAppMessage(localType, clean) {
 		return []Attachment{topLevelFileAttachment(localType, clean, packed)}
 	}
-	if IsShortVideoAppMessage(clean) {
-		return []Attachment{{Kind: AttachmentRemoteVideo}}
+	if info, ok := ParseShortVideoFeedInfo(clean); ok && info.IsVideo() {
+		return []Attachment{{Kind: AttachmentRemoteVideo, Title: firstNonBlank(info.Title, info.Description, info.Nickname)}}
 	}
 	return nil
 }

@@ -34,6 +34,9 @@ const (
 	// MediaAmbiguous: multiple distinct cached files matched and could not
 	// be disambiguated safely; nothing was written.
 	MediaAmbiguous
+	// MediaRemoteOnly: a cloud-hosted video feed card (e.g. finderFeed) that
+	// matches `query --has video` by design but carries no local file attachment.
+	MediaRemoteOnly
 	// MediaFailed: Err says why nothing was written.
 	MediaFailed
 )
@@ -49,6 +52,8 @@ func (k MediaKind) StatusString() string {
 		return "ambiguous"
 	case MediaSkippedEncrypted:
 		return "skipped_encrypted"
+	case MediaRemoteOnly:
+		return "remote_only"
 	default:
 		return "failed"
 	}
@@ -163,7 +168,9 @@ const (
 type mediaCandidate struct {
 	path     string
 	wantSize uint64
+	altSize  uint64
 	wantMD5  string
+	altMD5   string
 	fallback bool
 }
 
@@ -310,12 +317,17 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 					continue
 				}
 				seenImages[id] = true
+				expectedSize := a.HDSize
+				if expectedSize == 0 {
+					expectedSize = a.DataSize
+				}
 				prov := provenance{
 					Category:     "image",
 					MessageIndex: msgIdx,
 					LocalID:      m.localID,
 					Timestamp:    m.Timestamp,
 					MediaID:      id,
+					ExpectedSize: expectedSize,
 				}
 				if !src.ok {
 					addSkipped(MediaMissing, missingErr, prov)
@@ -326,7 +338,12 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 					addSkipped(MediaMissing, missingErr, prov)
 					continue
 				}
-				addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Image, stem: id, prov: prov})
+				mcands := make([]mediaCandidate, len(cands))
+				for i, p := range cands {
+					ws, as, wm := media.TopImageBoundsForPath(p, a.FullMD5, a.HDSize, a.DataSize, a.RawSize, a.ThumbSize)
+					mcands[i] = mediaCandidate{path: p, wantSize: ws, altSize: as, wantMD5: wm}
+				}
+				addJob(mediaJob{kind: jobCached, srcs: cands, cands: mcands, category: media.Image, stem: id, prov: prov})
 				continue
 			}
 
@@ -406,6 +423,15 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 		month := messageMonth(m)
 		for _, a := range perMsg[msgIdx] {
 			switch {
+			case !a.Forwarded && a.Kind == decode.AttachmentRemoteVideo:
+				addSkipped(MediaRemoteOnly, nil, provenance{
+					Category:     "remote_video",
+					MessageIndex: msgIdx,
+					LocalID:      m.localID,
+					Timestamp:    m.Timestamp,
+					OriginalName: a.Title,
+				})
+
 			case !a.Forwarded && a.Kind == decode.AttachmentVideo:
 				id := a.ID
 				if id == "" || !fileSafeID(id) || seenVideos[id] {
@@ -433,7 +459,12 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 					addSkipped(MediaMissing, missingErr, prov)
 					continue
 				}
-				addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Video, stem: id, prov: prov})
+				mcands := make([]mediaCandidate, len(cands))
+				for i, p := range cands {
+					ws, as, wm, am := media.TopVideoBoundsForPath(p, a.FullMD5, a.RawMD5, a.DataSize, a.RawSize, a.ThumbSize)
+					mcands[i] = mediaCandidate{path: p, wantSize: ws, altSize: as, wantMD5: wm, altMD5: am}
+				}
+				addJob(mediaJob{kind: jobCached, srcs: cands, cands: mcands, category: media.Video, stem: id, prov: prov})
 
 			case a.Forwarded && a.Kind == decode.AttachmentVideo:
 				videoStem, _ := forwardedVideoStemsFromAttachment(a, username, msgIdx)
@@ -599,7 +630,14 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 					continue
 				}
 				if p, ok := media.FindCachedSticker(src.base, info.MD5); ok {
-					addJob(mediaJob{kind: jobSticker, srcs: []string{p}, sticker: info, prov: prov})
+					addJob(mediaJob{
+						kind:     jobSticker,
+						srcs:     []string{p},
+						sticker:  info,
+						wantSize: a.DataSize,
+						wantMD5:  info.MD5,
+						prov:     prov,
+					})
 				} else {
 					addSkipped(MediaMissing, missingErr, prov)
 				}
@@ -976,10 +1014,10 @@ func exportCachedJob(j mediaJob, dir string, keys *media.Keys, ffmpeg func() (st
 		var c media.CachedExport
 		var err error
 		switch {
-		case j.kind == jobForwardedVideo:
-			c, err = media.ExportForwardedVideo(src, dir, j.stem, cand.wantSize, cand.wantMD5)
+		case j.kind == jobForwardedVideo || j.category == media.Video:
+			c, err = media.ExportCachedVideoVerified(src, dir, j.stem, keys, cand.wantSize, cand.altSize, cand.wantMD5, cand.altMD5)
 		case j.category == media.Image:
-			c, err = media.ExportCachedImageVerified(src, dir, j.stem, keys, cand.wantSize, cand.wantMD5)
+			c, err = media.ExportCachedImageBounds(src, dir, j.stem, keys, cand.wantSize, cand.altSize, cand.wantMD5, cand.altMD5)
 		default:
 			c, err = media.ExportCached(src, dir, j.stem, keys)
 		}

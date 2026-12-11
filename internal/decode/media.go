@@ -59,12 +59,16 @@ func firstNonBlank(values ...string) string {
 // ImageInfo is an image message (type 3) read from its XML.
 type ImageInfo struct {
 	AESKey      string
+	MD5         string
 	CDNThumbURL string
 	CDNMidURL   string
 	CDNBigURL   string
 	ThumbWidth  uint32
 	ThumbHeight uint32
+	HDLength    uint64
+	Length      uint64
 	RawLength   uint64
+	ThumbLength uint64
 }
 
 // Identifier is the trimmed AES key, else the thumbnail URL; "" when none.
@@ -79,6 +83,9 @@ func (i ImageInfo) Display() string { return ImageTag(i.Identifier()) }
 func ParseImageInfo(xml string) ImageInfo {
 	var info ImageInfo
 	info.AESKey, _ = ExtractXMLAttr(xml, "aeskey")
+	if m, ok := ExtractXMLAttr(xml, "md5"); ok {
+		info.MD5 = NormalizeMediaID(m)
+	}
 	info.CDNThumbURL, _ = ExtractXMLAttr(xml, "cdnthumburl")
 	info.CDNMidURL, _ = ExtractXMLAttr(xml, "cdnmidiurl")
 	info.CDNBigURL, _ = ExtractXMLAttr(xml, "cdndisplaybackupurl")
@@ -88,13 +95,29 @@ func ParseImageInfo(xml string) ImageInfo {
 	if v, ok := attrUint(xml, "cdnthumbheight", 32); ok {
 		info.ThumbHeight = uint32(v)
 	}
+	for _, attr := range []string{"hdlength", "cdnbigimgsize"} {
+		if v, ok := attrUint(xml, attr, 64); ok && v > 0 {
+			info.HDLength = v
+			break
+		}
+	}
+	for _, attr := range []string{"length", "cdnmidimgsize", "cdnmidimagerawlength"} {
+		if v, ok := attrUint(xml, attr, 64); ok && v > 0 {
+			info.Length = v
+			break
+		}
+	}
 	if v, ok := attrUint(xml, "rawlength", 64); ok {
 		info.RawLength = v
 	}
 	if info.RawLength == 0 {
-		if v, ok := attrUint(xml, "cdnmidimagerawlength", 64); ok {
-			info.RawLength = v
-		}
+		info.RawLength = info.Length
+	}
+	if info.Length == 0 {
+		info.Length = info.RawLength
+	}
+	if v, ok := attrUint(xml, "cdnthumblength", 64); ok {
+		info.ThumbLength = v
 	}
 	return info
 }
@@ -102,12 +125,16 @@ func ParseImageInfo(xml string) ImageInfo {
 // VideoInfo is a video message (type 43) read from its XML.
 type VideoInfo struct {
 	AESKey         string
+	MD5            string
+	RawMD5         string
 	CDNVideoURL    string
 	CDNThumbURL    string
 	ThumbWidth     uint32
 	ThumbHeight    uint32
 	PlayLength     uint32
+	Length         uint64
 	RawVideoLength uint64
+	ThumbLength    uint64
 }
 
 // Display renders `[video MmSSs WxH]`, omitting unknown parts.
@@ -126,6 +153,12 @@ func (v VideoInfo) Display() string {
 func ParseVideoInfo(xml string) VideoInfo {
 	var info VideoInfo
 	info.AESKey, _ = ExtractXMLAttr(xml, "aeskey")
+	if m, ok := ExtractXMLAttr(xml, "md5"); ok {
+		info.MD5 = NormalizeMediaID(m)
+	}
+	if m, ok := ExtractXMLAttr(xml, "rawmd5"); ok {
+		info.RawMD5 = NormalizeMediaID(m)
+	}
 	info.CDNVideoURL, _ = ExtractXMLAttr(xml, "cdnvideourl")
 	info.CDNThumbURL, _ = ExtractXMLAttr(xml, "cdnthumburl")
 	if v, ok := attrUint(xml, "cdnthumbwidth", 32); ok {
@@ -137,8 +170,17 @@ func ParseVideoInfo(xml string) VideoInfo {
 	if v, ok := attrUint(xml, "playlength", 32); ok {
 		info.PlayLength = uint32(v)
 	}
-	if v, ok := attrUint(xml, "rawvideolength", 64); ok {
-		info.RawVideoLength = v
+	if v, ok := attrUint(xml, "length", 64); ok {
+		info.Length = v
+	}
+	for _, attr := range []string{"rawvideolength", "rawlength"} {
+		if v, ok := attrUint(xml, attr, 64); ok && v > 0 {
+			info.RawVideoLength = v
+			break
+		}
+	}
+	if v, ok := attrUint(xml, "cdnthumblength", 64); ok {
+		info.ThumbLength = v
 	}
 	return info
 }

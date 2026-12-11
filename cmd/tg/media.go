@@ -55,6 +55,32 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 			}
 			return time.Unix(ts, 0).In(loc).Format("2006-01")
 		}
+		for _, rec := range fwd.TopImages {
+			if !media.IsMediaID(rec.ID) {
+				continue
+			}
+			refs[rec.ID] = append(refs[rec.ID], media.ForwardedRef{
+				Kind:      media.TopLevelImageKind,
+				FullMD5:   rec.FullMD5,
+				HDSize:    rec.HDSize,
+				DataSize:  rec.DataSize,
+				RawSize:   rec.RawSize,
+				ThumbSize: rec.ThumbSize,
+			})
+		}
+		for _, rec := range fwd.TopVideos {
+			if !media.IsMediaID(rec.ID) {
+				continue
+			}
+			refs[rec.ID] = append(refs[rec.ID], media.ForwardedRef{
+				Kind:      media.TopLevelVideoKind,
+				FullMD5:   rec.FullMD5,
+				RawMD5:    rec.RawMD5,
+				DataSize:  rec.DataSize,
+				RawSize:   rec.RawSize,
+				ThumbSize: rec.ThumbSize,
+			})
+		}
 		for _, rec := range fwd.Images {
 			month := formatMonth(rec.CreateTime)
 			refs[rec.Image.ID] = append(refs[rec.Image.ID], media.ForwardedRef{

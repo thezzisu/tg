@@ -444,6 +444,9 @@ func variantRank(lowerName, lowerStem string) int {
 	if strings.Contains(lowerName, ".pic_thm") || strings.Contains(lowerName, "thumb") || strings.HasSuffix(lowerStem, "_t") {
 		return 0
 	}
+	if strings.HasSuffix(lowerName, ".mp4") {
+		return 3
+	}
 	if strings.HasSuffix(lowerStem, "_h") {
 		return 2
 	}

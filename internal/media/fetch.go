@@ -55,10 +55,14 @@ const (
 	ForwardedVoiceKind
 	// ForwardedStickerKind locates an embedded sticker in the sticker cache or Rec/<dir>/Img/<slot>.
 	ForwardedStickerKind
+	// TopLevelImageKind carries XML integrity bounds for a top-level image id.
+	TopLevelImageKind
+	// TopLevelVideoKind carries XML integrity bounds for a top-level video id.
+	TopLevelVideoKind
 )
 
 // ForwardedRef locates one image, sticker, video, or video cover embedded inside
-// a forwarded chat-history message (or top-level sticker metadata).
+// a forwarded chat-history message (or top-level integrity metadata).
 type ForwardedRef struct {
 	Kind       ForwardedKind
 	RecordDir  string
@@ -66,9 +70,12 @@ type ForwardedRef struct {
 	Month      string
 	Slot       string
 	DataFmt    string
+	HDSize     uint64
 	DataSize   uint64
+	RawSize    uint64
 	ThumbSize  uint64
 	FullMD5    string
+	RawMD5     string
 	ThumbMD5   string
 	StickerKey string
 }
@@ -244,7 +251,9 @@ type Location struct {
 	IsSticker    bool
 	StickerKey   string
 	WantSize     uint64
+	AltSize      uint64
 	WantMD5      string
+	AltMD5       string
 	FallbackScan bool
 }
 
@@ -257,6 +266,84 @@ func (c *Cache) Find(id string, size Size) (Location, error) {
 	return locs[0], nil
 }
 
+// TopImageBoundsForPath computes the expected (wantSize, altSize, wantMD5)
+// bounds for one cached top-level image candidate path (`_h.dat`, `.dat`, or
+// `_t.dat`) from the image message's XML attributes.
+func TopImageBoundsForPath(path, fullMD5 string, hdSize, stdSize, rawSize, thumbSize uint64) (wantSize, altSize uint64, wantMD5 string) {
+	lower := strings.ToLower(filepath.Base(path))
+	stem, _ := splitName(lower)
+	switch {
+	case strings.HasSuffix(stem, "_t") || strings.Contains(lower, "thumb") || strings.Contains(lower, ".pic_thm"):
+		return thumbSize, 0, ""
+	case strings.HasSuffix(stem, "_h"):
+		switch {
+		case hdSize > 0:
+			return hdSize, 0, fullMD5
+		case rawSize > 0 && stdSize > 0 && rawSize != stdSize:
+			return rawSize, stdSize, fullMD5
+		case rawSize > 0:
+			return rawSize, 0, fullMD5
+		default:
+			return stdSize, 0, fullMD5
+		}
+	default:
+		wantMD5 = fullMD5
+		if hdSize > 0 && stdSize > 0 && hdSize != stdSize {
+			// `<img md5="..."/>` digests the HD original when both HD and mid-size
+			// lengths are distinct, so only enforce size on the mid-size `.dat`.
+			wantMD5 = ""
+		}
+		if stdSize > 0 && rawSize > 0 && stdSize != rawSize {
+			return stdSize, rawSize, wantMD5
+		}
+		if stdSize > 0 {
+			return stdSize, 0, wantMD5
+		}
+		return rawSize, 0, wantMD5
+	}
+}
+
+// TopVideoBoundsForPath computes the expected (wantSize, altSize, wantMD5, altMD5)
+// bounds for one cached top-level video or video-cover candidate path.
+func TopVideoBoundsForPath(path, fullMD5, rawMD5 string, stdSize, rawSize, thumbSize uint64) (wantSize, altSize uint64, wantMD5, altMD5 string) {
+	lower := strings.ToLower(filepath.Base(path))
+	_, ext := splitName(lower)
+	if isExportImageExt(ext) || strings.Contains(lower, "thumb") {
+		if strings.Contains(lower, "_thumb") {
+			return thumbSize, 0, "", ""
+		}
+		// `<id>.jpg` is a large video cover whose size differs from `<id>_thumb.jpg`.
+		return 0, 0, "", ""
+	}
+	switch {
+	case stdSize > 0 && rawSize > 0 && stdSize != rawSize:
+		wantSize, altSize = stdSize, rawSize
+	case stdSize > 0:
+		wantSize = stdSize
+	default:
+		wantSize = rawSize
+	}
+	switch {
+	case IsMediaID(fullMD5) && IsMediaID(rawMD5) && fullMD5 != rawMD5:
+		wantMD5, altMD5 = fullMD5, rawMD5
+	case IsMediaID(fullMD5):
+		wantMD5 = fullMD5
+	case IsMediaID(rawMD5):
+		wantMD5 = rawMD5
+	}
+	return wantSize, altSize, wantMD5, altMD5
+}
+
+func (c *Cache) loadForwardedRefs() ([]ForwardedRef, map[string][]ForwardedRef, error) {
+	if c.forwardedLoader == nil {
+		return nil, nil, nil
+	}
+	c.forwardedOnce.Do(func() {
+		c.forwardedRefs, c.forwardedErr = c.forwardedLoader()
+	})
+	return nil, c.forwardedRefs, c.forwardedErr
+}
+
 // FindAll returns every cached copy of id in variant preference order (newest
 // month first within each variant), followed by forwarded `Rec` copies when a
 // forwarded loader is configured.
@@ -264,6 +351,29 @@ func (c *Cache) FindAll(id string, size Size) ([]Location, error) {
 	if !IsMediaID(id) {
 		panic("media id must be validated by the caller")
 	}
+	_, refsByID, loaderErr := c.loadForwardedRefs()
+
+	var topImg *ForwardedRef
+	var topVid *ForwardedRef
+	var stickerMeta *ForwardedRef
+	for i := range refsByID[id] {
+		r := &refsByID[id][i]
+		switch r.Kind {
+		case TopLevelImageKind:
+			if topImg == nil {
+				topImg = r
+			}
+		case TopLevelVideoKind:
+			if topVid == nil {
+				topVid = r
+			}
+		case ForwardedStickerKind:
+			if stickerMeta == nil {
+				stickerMeta = r
+			}
+		}
+	}
+
 	var out []Location
 	seen := map[string]bool{}
 	add := func(loc Location) {
@@ -278,34 +388,41 @@ func (c *Cache) FindAll(id string, size Size) ([]Location, error) {
 			dirs = c.videoDirs
 		}
 		for _, d := range dirs {
-			if p := filepath.Join(d, cand.name); isFile(p) {
-				add(Location{Path: p, Variant: cand.variant, IsVideo: cand.rawVideo})
+			p := filepath.Join(d, cand.name)
+			if !isFile(p) {
+				continue
 			}
+			loc := Location{Path: p, Variant: cand.variant, IsVideo: cand.rawVideo}
+			if !cand.video && topImg != nil {
+				loc.WantSize, loc.AltSize, loc.WantMD5 = TopImageBoundsForPath(
+					p, topImg.FullMD5, topImg.HDSize, topImg.DataSize, topImg.RawSize, topImg.ThumbSize,
+				)
+			} else if cand.video && topVid != nil {
+				loc.WantSize, loc.AltSize, loc.WantMD5, loc.AltMD5 = TopVideoBoundsForPath(
+					p, topVid.FullMD5, topVid.RawMD5, topVid.DataSize, topVid.RawSize, topVid.ThumbSize,
+				)
+			}
+			add(loc)
 		}
 	}
 	if len(out) == 0 || c.forwardedLoader != nil {
-		fwd, err := c.findAllForwardedByID(id, size)
-		if err != nil && len(out) == 0 {
-			return nil, err
+		if loaderErr != nil && len(out) == 0 {
+			return nil, loaderErr
 		}
-		for _, loc := range fwd {
+		for _, loc := range c.FindAllForwarded(refsByID[id], size) {
 			add(loc)
 		}
 	}
 	if p, ok := FindCachedSticker(c.base, id); ok {
-		var aesKey string
-		if c.forwardedLoader != nil {
-			c.forwardedOnce.Do(func() {
-				c.forwardedRefs, c.forwardedErr = c.forwardedLoader()
-			})
-			for _, ref := range c.forwardedRefs[id] {
-				if ref.StickerKey != "" {
-					aesKey = ref.StickerKey
-					break
-				}
+		loc := Location{Path: p, Variant: "sticker", IsSticker: true, WantMD5: id}
+		if stickerMeta != nil {
+			loc.StickerKey = stickerMeta.StickerKey
+			loc.WantSize = stickerMeta.DataSize
+			if IsMediaID(stickerMeta.FullMD5) {
+				loc.WantMD5 = stickerMeta.FullMD5
 			}
 		}
-		add(Location{Path: p, Variant: "sticker", IsSticker: true, StickerKey: aesKey})
+		add(loc)
 	}
 	if len(out) == 0 {
 		return nil, ErrNotCached
@@ -756,6 +873,8 @@ func (c *Cache) findForwardedStickerLocations(ref ForwardedRef) []Location {
 				Variant:    "sticker",
 				IsSticker:  true,
 				StickerKey: ref.StickerKey,
+				WantSize:   ref.DataSize,
+				WantMD5:    ref.FullMD5,
 			})
 		}
 	}
@@ -1035,7 +1154,7 @@ func (c *Cache) Load(id string, size Size) (CachedImage, error) {
 
 func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error) {
 	if loc.IsVideo {
-		if err := VerifyForwardedVideoFile(loc.Path, loc.WantSize, loc.WantMD5); err != nil {
+		if err := VerifyVideoFileBounds(loc.Path, loc.WantSize, loc.AltSize, loc.WantMD5, loc.AltMD5); err != nil {
 			return CachedImage{}, err
 		}
 		v2, err := FileIsV2(loc.Path)
@@ -1051,13 +1170,9 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 		}
 		ext := DetectExt(data)
 		if ext != "mp4" {
-			if _, fileExt := splitName(filepath.Base(loc.Path)); fileExt != "" {
-				ext = strings.ToLower(fileExt)
-			} else {
-				ext = "mp4"
-			}
+			return CachedImage{}, fmt.Errorf("unsupported or corrupt cached video: %s", filepath.Base(loc.Path))
 		}
-		return CachedImage{MIME: "video/" + ext, Ext: ext, Data: data, Variant: loc.Variant}, nil
+		return CachedImage{MIME: "video/mp4", Ext: "mp4", Data: data, Variant: loc.Variant}, nil
 	}
 
 	if loc.IsSticker {
@@ -1127,7 +1242,7 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 		}
 		data, f = dec.Data, dec.Format
 	}
-	if err := verifyPayloadBounds(filepath.Base(loc.Path), data, loc.WantSize, loc.WantMD5); err != nil {
+	if err := verifyPayloadBoundsMulti(filepath.Base(loc.Path), data, loc.WantSize, loc.AltSize, loc.WantMD5, loc.AltMD5); err != nil {
 		return CachedImage{}, err
 	}
 	if f.Kind == WXGF {

@@ -1265,3 +1265,193 @@ func TestForwardedRecVerificationStickerSlotVoiceFallbackAndAtomicExport(t *test
 		}
 	}
 }
+
+func TestTopLevelIntegrityBoundsAndRemoteVideoManifest(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+
+	const (
+		acctID     = "wxid_topbounds"
+		acctFolder = acctID + "_t205"
+		chatMedia  = "wxid_toppeer"
+		chatRemote = "wxid_remotepeer"
+	)
+
+	md5HexOf := func(b []byte) string {
+		s := md5.Sum(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	// 1. Top-level image declaring 73 bytes: _h.dat is truncated to 40 bytes, .dat is valid 73 bytes.
+	img73 := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x77}, 73-4)...)
+	img73MD5 := md5HexOf(img73)
+	truncImgID := "10101010202020203030303040404040"
+
+	// 2. Top-level image declaring length=73, hdlength=140, but only _t.dat (36B thumbnail) cached:
+	//    must NOT falsely reject the thumbnail fallback.
+	thumbOnly36 := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x33}, 36-4)...)
+	thumbOnlyID := "50505050606060607070707080808080"
+
+	// 3. Top-level video declaring length=120: cached .mp4 is truncated to 40 bytes -> must fail!
+	truncMP4_40 := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, bytes.Repeat([]byte{0x55}, 40-12)...)
+	truncVidID := "90909090aaaaaaaabbbbbbbbcccccccc"
+
+	// 4. Top-level sticker declaring md5=expectedStickerMD5, but cache file under that path
+	//    decrypts via AES-CBC to a different valid GIF -> must fail!
+	expectedStickerMD5 := "ddddddddeeeeeeeeffffffff00001111"
+	wrongGIF := append([]byte("GIF89a"), bytes.Repeat([]byte{0x2a}, 42)...)
+	stickerKeyHex := "fedcba9876543210fedcba9876543210"
+	stickerKeyRaw, _ := hex.DecodeString(stickerKeyHex)
+	blk, _ := aes.NewCipher(stickerKeyRaw)
+	pad := aes.BlockSize - (len(wrongGIF) % aes.BlockSize)
+	padded := append(append([]byte(nil), wrongGIF...), bytes.Repeat([]byte{byte(pad)}, pad)...)
+	wrongStickerCBC := make([]byte, len(padded))
+	iv := append([]byte(nil), stickerKeyRaw...)
+	for off := 0; off < len(padded); off += aes.BlockSize {
+		xored := make([]byte, aes.BlockSize)
+		for j := 0; j < aes.BlockSize; j++ {
+			xored[j] = padded[off+j] ^ iv[j]
+		}
+		blk.Encrypt(wrongStickerCBC[off:off+aes.BlockSize], xored)
+		copy(iv, wrongStickerCBC[off:off+aes.BlockSize])
+	}
+
+	accountParent := paths.DocumentsAccountFilesDir(e.Home)
+	dbDir, stateDB := buildCustomAccountStore(t, accountParent, acctFolder, chatMedia, "TopPeer", []msg{
+		{1, 3, ts("2026-04-15 09:00:00"), chatMedia, `<msg><img aeskey="k1" md5="` + img73MD5 + `" length="73"/></msg>`, nil, packedImage(truncImgID)},
+		{2, 3, ts("2026-04-15 09:01:00"), chatMedia, `<msg><img aeskey="k2" length="73" hdlength="140"/></msg>`, nil, packedImage(thumbOnlyID)},
+		{3, 43, ts("2026-04-15 09:02:00"), chatMedia, `<msg><videomsg aeskey="kv" playlength="4" length="120"/></msg>`, nil, packedVideo(truncVidID, 320, 240)},
+		{4, 47, ts("2026-04-15 09:03:00"), chatMedia, `<msg><emoji md5="` + expectedStickerMD5 + `" aeskey="` + stickerKeyHex + `"/></msg>`, nil, nil},
+	})
+	remoteDBDir, remoteStateDB := buildCustomAccountStore(t, accountParent, "wxid_remowner_r205", chatRemote, "RemotePeer", []msg{
+		{1, 51<<32 | 49, ts("2026-04-15 10:00:00"), chatRemote,
+			`<msg><appmsg><title>Channel Clip</title><type>51</type><finderFeed><objectId>123</objectId><nickname>Creator</nickname><desc>Live demo</desc><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>`,
+			nil, nil},
+	})
+
+	accountBase := filepath.Join(accountParent, acctFolder)
+	chatSum := md5.Sum([]byte(chatMedia))
+	imgDir := filepath.Join(accountBase, "msg", "attach", hex.EncodeToString(chatSum[:]), "2026-04", "Img")
+	vidDir := filepath.Join(accountBase, "msg", "video", "2026-04")
+	emoPath := filepath.Join(accountBase, "cache", "2026-04", "Emoticon", expectedStickerMD5[:2], expectedStickerMD5)
+
+	for path, data := range map[string][]byte{
+		filepath.Join(imgDir, truncImgID+"_h.dat"):  img73[:40],
+		filepath.Join(imgDir, truncImgID+".dat"):    img73,
+		filepath.Join(imgDir, thumbOnlyID+"_t.dat"): thumbOnly36,
+		filepath.Join(vidDir, truncVidID+".mp4"):    truncMP4_40,
+		emoPath:                                     wrongStickerCBC,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A. `tg media`:
+	//    - truncImgID skips 40B _h.dat and saves 73B standard .dat!
+	//    - thumbOnlyID saves 36B _t.dat thumbnail without false-positive rejection!
+	//    - truncVidID (40B != 120B) and expectedStickerMD5 (wrong GIF MD5) both fail!
+	mediaOut := filepath.Join(e.Tmp, "topbounds-media")
+	mrOK := e.run(t, "media", chatMedia, truncImgID, thumbOnlyID,
+		"--output", mediaOut, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	mrOK.stdoutHas(t,
+		truncImgID+"  standard  73B  ",
+		thumbOnlyID+"  thumbnail  36B  ",
+	)
+	assertFile(t, filepath.Join(mediaOut, truncImgID+".jpg"), img73, 0o600)
+	assertFile(t, filepath.Join(mediaOut, thumbOnlyID+".jpg"), thumbOnly36, 0o600)
+
+	mrFail := e.run(t, "media", chatMedia, truncVidID, "[sticker:"+expectedStickerMD5+"]",
+		"--output", mediaOut, "--db-dir", dbDir, "--state-db", stateDB)
+	mrFail.mustFail(t, 1, "2 of 2 media ids could not be saved")
+	if _, err := os.Stat(filepath.Join(mediaOut, truncVidID+".mp4")); err == nil {
+		t.Fatalf("tg media saved truncated 40-byte MP4")
+	}
+	if _, err := os.Stat(filepath.Join(mediaOut, expectedStickerMD5+".gif")); err == nil {
+		t.Fatalf("tg media saved wrong-MD5 decrypted sticker")
+	}
+
+	// B. `tg export --json` on chatMedia:
+	//    - truncImgID -> exported (73 bytes, NOT 40 bytes!)
+	//    - thumbOnlyID -> exported (36 bytes)
+	//    - truncVidID -> failed (not written)
+	//    - expectedStickerMD5 -> failed (not written)
+	expMediaOut := filepath.Join(e.Tmp, "topbounds-export")
+	er := e.run(t, "export", chatMedia, "--output", expMediaOut, "--json", "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	assertFile(t, filepath.Join(expMediaOut, "media", truncImgID+".jpg"), img73, 0)
+	assertFile(t, filepath.Join(expMediaOut, "media", thumbOnlyID+".jpg"), thumbOnly36, 0)
+	assertDirNames(t, filepath.Join(expMediaOut, "media"), truncImgID+".jpg", thumbOnlyID+".jpg")
+
+	var doc struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status           string `json:"status"`
+			MediaStatus      string `json:"media_status"`
+			MediaCount       int    `json:"media_count"`
+			MediaTotal       int    `json:"media_total"`
+			MediaUnavailable int    `json:"media_unavailable"`
+			Media            []struct {
+				Status   string `json:"status"`
+				Category string `json:"category"`
+				MediaID  string `json:"media_id"`
+			} `json:"media"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(er.Stdout), &doc); err != nil {
+		t.Fatalf("export --json: %v\n%s", err, er.Stdout)
+	}
+	if doc.Data.Status != "partial" || doc.Data.MediaStatus != "partial" ||
+		doc.Data.MediaCount != 2 || doc.Data.MediaTotal != 4 || doc.Data.MediaUnavailable != 2 {
+		t.Fatalf("unexpected topbounds export summary: %+v\nraw:\n%s", doc.Data, er.Stdout)
+	}
+	gotStatuses := map[string]string{}
+	for _, it := range doc.Data.Media {
+		gotStatuses[it.Category+":"+it.MediaID] = it.Status
+	}
+	if gotStatuses["image:"+truncImgID] != "exported" ||
+		gotStatuses["image:"+thumbOnlyID] != "exported" ||
+		gotStatuses["video:"+truncVidID] != "failed" ||
+		gotStatuses["sticker:"+expectedStickerMD5] != "failed" {
+		t.Fatalf("unexpected item statuses: %+v", gotStatuses)
+	}
+
+	// C. Finder remote video card: `query --has video` matches 1 row, and
+	//    `export --json` keeps status="complete" while listing category="remote_video", status="remote_only".
+	qr := e.run(t, "query", "--session", chatRemote, "--has", "video", "--format", "json", "--fields", "timestamp",
+		"--db-dir", remoteDBDir, "--state-db", remoteStateDB).mustSucceed(t)
+	if strings.Count(qr.Stdout, "\n") != 1 {
+		t.Fatalf("query --has video on remote video chat = %q", qr.Stdout)
+	}
+
+	expRemoteOut := filepath.Join(e.Tmp, "remote-export")
+	rr := e.run(t, "export", chatRemote, "--output", expRemoteOut, "--json", "--db-dir", remoteDBDir, "--state-db", remoteStateDB).mustSucceed(t)
+	var rdoc struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status           string `json:"status"`
+			MediaStatus      string `json:"media_status"`
+			MediaCount       int    `json:"media_count"`
+			MediaTotal       int    `json:"media_total"`
+			MediaUnavailable int    `json:"media_unavailable"`
+			MediaRemote      int    `json:"media_remote"`
+			Media            []struct {
+				Status       string `json:"status"`
+				Category     string `json:"category"`
+				MessageIndex int    `json:"message_index"`
+				OriginalName string `json:"original_name"`
+			} `json:"media"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(rr.Stdout), &rdoc); err != nil {
+		t.Fatalf("remote export --json: %v\n%s", err, rr.Stdout)
+	}
+	if !rdoc.Success || rdoc.Data.Status != "complete" || rdoc.Data.MediaStatus != "none" ||
+		rdoc.Data.MediaCount != 0 || rdoc.Data.MediaTotal != 0 || rdoc.Data.MediaUnavailable != 0 ||
+		rdoc.Data.MediaRemote != 1 || len(rdoc.Data.Media) != 1 ||
+		rdoc.Data.Media[0].Category != "remote_video" || rdoc.Data.Media[0].Status != "remote_only" {
+		t.Fatalf("unexpected remote video manifest: %+v\nraw:\n%s", rdoc.Data, rr.Stdout)
+	}
+}
