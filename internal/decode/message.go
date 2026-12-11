@@ -243,7 +243,7 @@ func extractImageDisplay(data []byte) (string, bool) {
 		return v2.Image.Display(), true
 	}
 	if v1, ok := ParsePackedV1(data); ok {
-		return ImageTag(v1.Filename), true
+		return ImageTag(NormalizeMediaID(v1.Filename)), true
 	}
 	return "", false
 }
@@ -838,7 +838,8 @@ func needsTimestamp(b tgtime.Bucket) bool {
 
 func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool, ctx Ctx, depth int) string {
 	if desc, ok := ExtractXMLTag(itemXML, "datadesc"); ok {
-		if !hasDatatype || (datatype != 4 && datatype != 15) || strings.Contains(desc, "<recordinfo") {
+		isStructuredMedia := hasDatatype && (datatype == 3 || datatype == 4 || datatype == 15 || datatype == 37)
+		if !isStructuredMedia || strings.Contains(desc, "<recordinfo") {
 			return decodeEmbeddedHistoryText(desc, ctx, depth)
 		}
 	}
@@ -852,7 +853,7 @@ func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool,
 		case 2:
 			return chatHistoryImageTag(itemXML)
 		case 3:
-			return fallbackTagWithTitle("voice", title)
+			return parseForwardedVoiceItem("", itemXML).Display()
 		case 4, 15:
 			return parseForwardedVideoItem("", itemXML, datatype).Display()
 		case 5:
@@ -861,6 +862,8 @@ func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool,
 			return fallbackTagWithTitle("location", title)
 		case 8:
 			return fallbackTagWithTitle("file", title)
+		case 37:
+			return parseForwardedStickerItem("", itemXML).Display()
 		}
 	}
 	switch {
@@ -888,33 +891,19 @@ func decodeEmbeddedHistoryText(value string, ctx Ctx, depth int) string {
 }
 
 func chatHistoryImageTag(itemXML string) string {
-	return ImageTag(chatHistoryImageID(itemXML))
-}
-
-func chatHistoryImageID(itemXML string) string {
-	if id, ok := ExtractXMLTag(itemXML, "fullmd5"); ok {
-		if id = trimSpace(StripCDATA(id)); id != "" {
-			return id
-		}
-	}
-	if id, ok := ExtractXMLTag(itemXML, "thumbfullmd5"); ok {
-		if id = trimSpace(StripCDATA(id)); id != "" {
-			return id
-		}
-	}
-	if id, ok := ExtractXMLAttr(itemXML, "dataid"); ok {
-		return trimSpace(id)
-	}
-	return ""
+	return ImageTag(parseForwardedImageItem("", itemXML).ID)
 }
 
 // ForwardedImage is an image item embedded in a forwarded chat-history record
 // (`appmsg` type 19), paired with its positional slot under `Rec/<dir>/Img/`.
 type ForwardedImage struct {
-	ID        string
-	Slot      string
-	DataSize  uint64
-	ThumbSize uint64
+	ID           string
+	FullMD5      string
+	ThumbFullMD5 string
+	DataID       string
+	Slot         string
+	DataSize     uint64
+	ThumbSize    uint64
 }
 
 // ForwardedFile is a file item (`datatype="8"`) embedded in a forwarded
@@ -924,6 +913,7 @@ type ForwardedFile struct {
 	Title    string
 	Ext      string
 	MD5      string
+	DataID   string
 	Slot     string
 	DataSize uint64
 }
@@ -984,15 +974,6 @@ func (v ForwardedVideo) Display() string {
 }
 
 func parseForwardedVideoItem(slot, itemXML string, datatype int64) ForwardedVideo {
-	title, ok := ExtractXMLTag(itemXML, "datatitle")
-	if !ok {
-		title, ok = ExtractXMLTag(itemXML, "title")
-	}
-	if !ok {
-		if desc, hasDesc := ExtractXMLTag(itemXML, "datadesc"); hasDesc && !strings.Contains(desc, "<recordinfo") {
-			title = desc
-		}
-	}
 	fullMD5, ok := ExtractXMLTag(itemXML, "fullmd5")
 	if !ok {
 		fullMD5, _ = ExtractXMLTag(itemXML, "md5")
@@ -1003,14 +984,14 @@ func parseForwardedVideoItem(slot, itemXML string, datatype int64) ForwardedVide
 	return ForwardedVideo{
 		DataType:     datatype,
 		Slot:         slot,
-		FullMD5:      strings.ToLower(trimSpace(StripCDATA(fullMD5))),
-		ThumbFullMD5: strings.ToLower(trimSpace(StripCDATA(thumbMD5))),
+		FullMD5:      NormalizeMediaID(fullMD5),
+		ThumbFullMD5: NormalizeMediaID(thumbMD5),
 		DataID:       trimSpace(dataID),
 		DataSize:     tagUint64(itemXML, "datasize"),
 		ThumbSize:    tagUint64(itemXML, "thumbsize"),
 		DataFmt:      strings.ToLower(strings.TrimLeft(trimSpace(StripCDATA(dataFmt)), ".")),
 		Duration:     uint32(tagUint64(itemXML, "duration")),
-		Title:        trimSpace(StripCDATA(title)),
+		Title:        parseForwardedItemTitle(itemXML),
 	}
 }
 
@@ -1045,16 +1026,11 @@ func ExtractForwardedImages(localType int64, rawBody string) []ForwardedImage {
 		if datatype != 2 {
 			return
 		}
-		id := chatHistoryImageID(itemXML)
-		if id == "" {
+		img := parseForwardedImageItem(slot, itemXML)
+		if img.ID == "" {
 			return
 		}
-		out = append(out, ForwardedImage{
-			ID:        id,
-			Slot:      slot,
-			DataSize:  tagUint64(itemXML, "datasize"),
-			ThumbSize: tagUint64(itemXML, "thumbsize"),
-		})
+		out = append(out, img)
 	})
 	return out
 }
@@ -1072,57 +1048,13 @@ func ExtractForwardedFiles(localType int64, rawBody string) []ForwardedFile {
 		if datatype != 8 {
 			return
 		}
-		title, ok := ExtractXMLTag(itemXML, "datatitle")
-		if !ok {
-			title, _ = ExtractXMLTag(itemXML, "title")
-		}
-		title = trimSpace(StripCDATA(title))
-		ext, _ := ExtractXMLTag(itemXML, "datafmt")
-		ext = strings.ToLower(strings.TrimLeft(trimSpace(StripCDATA(ext)), "."))
-		md5Hex, _ := ExtractXMLTag(itemXML, "fullmd5")
-		md5Hex = strings.ToLower(trimSpace(StripCDATA(md5Hex)))
-		if title == "" && ext == "" && md5Hex == "" {
+		ff := parseForwardedFileItem(slot, itemXML)
+		if ff.Title == "" && ff.Ext == "" && ff.MD5 == "" {
 			return
 		}
-		out = append(out, ForwardedFile{
-			Title:    title,
-			Ext:      ext,
-			MD5:      md5Hex,
-			Slot:     slot,
-			DataSize: tagUint64(itemXML, "datasize"),
-		})
+		out = append(out, ff)
 	})
 	return out
-}
-
-func forwardedRecordHasMedia(localType int64, rawBody, want string) bool {
-	record, ok := forwardedRecordXML(localType, rawBody)
-	if !ok {
-		return false
-	}
-	found := false
-	walkForwardedItems(record, "", 0, func(_, _ string, datatype int64) {
-		if found {
-			return
-		}
-		var kind string
-		switch datatype {
-		case 2:
-			kind = "image"
-		case 3:
-			kind = "voice"
-		case 4, 15:
-			kind = "video"
-		case 8:
-			kind = "file"
-		case 37:
-			kind = "sticker"
-		}
-		if kind == want {
-			found = true
-		}
-	})
-	return found
 }
 
 func forwardedRecordXML(localType int64, rawBody string) (string, bool) {

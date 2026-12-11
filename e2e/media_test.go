@@ -845,3 +845,228 @@ func TestForwardedVideosMixedRecordMediaAndExport(t *testing.T) {
 	checkEntry("video:"+v5ExpectedMD5, "failed", 2, "2", 4, 3, "")
 	checkEntry("video_cover:"+v5ThumbMD5, "missing", 2, "2", 4, 3, "")
 }
+
+func TestCrossPipelineAttachmentConsistency(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+
+	const (
+		acctID     = "wxid_unified"
+		acctFolder = acctID + "_u203"
+		chatUser   = "wxid_matrix"
+		otherChat  = "wxid_stranger"
+		recDir     = "rec_unified_01"
+		kvCode     = uint64(1020215821)
+	)
+
+	md5HexOf := func(b []byte) string {
+		s := md5.Sum(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	// Payloads:
+	// 1. Top-level image with non-zero high 32-bit local_type (7<<32 | 3) and UPPERCASE hex aeskey.
+	topImgBytes := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x31}, 1024-4)...)
+	topImgID := md5HexOf(topImgBytes)
+	topImgUpper := strings.ToUpper(topImgID)
+
+	// 2. Top-level video (5<<32 | 43) with actual MP4 cached under msg/video/2026-04/<id>.mp4.
+	topVidMP4 := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, bytes.Repeat([]byte{0x44}, 768)...)
+	topVidID := md5HexOf(topVidMP4)
+
+	// 3. Top-level AES-CBC encrypted sticker (2<<32 | 47).
+	stickerPlain := pngBytes
+	stickerKeyHex := "00112233445566778899aabbccddeeff"
+	stickerKeyRaw, _ := hex.DecodeString(stickerKeyHex)
+	stickerBlk, _ := aes.NewCipher(stickerKeyRaw)
+	padLen := aes.BlockSize - (len(stickerPlain) % aes.BlockSize)
+	paddedSticker := append(append([]byte(nil), stickerPlain...), bytes.Repeat([]byte{byte(padLen)}, padLen)...)
+	stickerEnc := make([]byte, len(paddedSticker))
+	// CBC encrypt with IV = key (matching DecryptStickerCBC).
+	prev := append([]byte(nil), stickerKeyRaw...)
+	for off := 0; off < len(paddedSticker); off += aes.BlockSize {
+		xored := make([]byte, aes.BlockSize)
+		for j := 0; j < aes.BlockSize; j++ {
+			xored[j] = paddedSticker[off+j] ^ prev[j]
+		}
+		stickerBlk.Encrypt(stickerEnc[off:off+aes.BlockSize], xored)
+		copy(prev, stickerEnc[off:off+aes.BlockSize])
+	}
+	topStickerMD5 := md5HexOf(stickerEnc)
+
+	// 4. Forwarded chat-history wrapped in a text local_type=1 message containing:
+	//    - slot 0: datatype 2 image with UPPERCASE fullmd5 + distinct thumbfullmd5
+	//    - slot 1: datatype 37 forwarded sticker (cached in Emoticon store)
+	//    - slot 2: datatype 3 forwarded AMR voice (cached in Rec/<recDir>/A/2.amr)
+	//    - slot 3: datatype 3 forwarded voice (uncached -> must report missing in manifest)
+	//    - slot 4: datatype 2 image with only short dataid="d2" (uncached; must NOT collide with otherChat's d2_other.dat)
+	fwdImgMain := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x61}, 1500-4)...)
+	fwdImgThumb := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x62}, 500-4)...)
+	fwdImgID := md5HexOf(fwdImgMain)
+	fwdImgThumbID := md5HexOf(fwdImgThumb)
+
+	fwdStickerPlain := append([]byte("GIF89a"), bytes.Repeat([]byte{0x1f}, 120)...)
+	fwdStickerMD5 := md5HexOf(fwdStickerPlain)
+
+	fwdVoiceAMR := []byte("#!AMR\nforwarded-amr-frames")
+	fwdVoiceMD5 := md5HexOf(fwdVoiceAMR)
+	missingVoiceMD5 := "abababababababababababababababab"
+
+	fwdBody := "Forwarded bundle:\n" +
+		`<msg><appmsg><title>Team Archive</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Team Archive</title><datalist count="5">` +
+		`<dataitem datatype="2" dataid="i0"><sourcename>Peer</sourcename><sourcetime>2026-04-11 09:00</sourcetime><fullmd5>` + strings.ToUpper(fwdImgID) + `</fullmd5><thumbfullmd5>` + strings.ToUpper(fwdImgThumbID) + `</thumbfullmd5><datasize>` + fmt.Sprintf("%d", len(fwdImgMain)) + `</datasize><thumbsize>` + fmt.Sprintf("%d", len(fwdImgThumb)) + `</thumbsize></dataitem>` +
+		`<dataitem datatype="37" dataid="st1"><sourcename>Peer</sourcename><sourcetime>2026-04-11 09:01</sourcetime><fullmd5>` + strings.ToUpper(fwdStickerMD5) + `</fullmd5><datasize>` + fmt.Sprintf("%d", len(fwdStickerPlain)) + `</datasize></dataitem>` +
+		`<dataitem datatype="3" dataid="vc2"><sourcename>Peer</sourcename><sourcetime>2026-04-11 09:02</sourcetime><fullmd5>` + fwdVoiceMD5 + `</fullmd5><datasize>` + fmt.Sprintf("%d", len(fwdVoiceAMR)) + `</datasize><duration>3000</duration><datafmt>amr</datafmt></dataitem>` +
+		`<dataitem datatype="3" dataid="vc3"><sourcename>Peer</sourcename><sourcetime>2026-04-11 09:03</sourcetime><fullmd5>` + missingVoiceMD5 + `</fullmd5><datasize>900</datasize><duration>5</duration></dataitem>` +
+		`<dataitem datatype="2" dataid="d2"><sourcename>Peer</sourcename><sourcetime>2026-04-11 09:04</sourcetime></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+
+	accountParent := paths.DocumentsAccountFilesDir(e.Home)
+	dbDir, stateDB := buildCustomAccountStore(t, accountParent, acctFolder, chatUser, "MatrixPeer", []msg{
+		{1, int64(7)<<32 | 3, ts("2026-04-11 08:50:00"), chatUser, `<msg><img aeskey="` + topImgUpper + `" rawlength="1024"/></msg>`, nil, nil},
+		{2, int64(5)<<32 | 43, ts("2026-04-11 08:51:00"), chatUser, `<msg><videomsg aeskey="` + topVidID + `" playlength="6" rawvideolength="780"/></msg>`, nil, packedVideo(topVidID, 640, 360)},
+		{3, int64(2)<<32 | 47, ts("2026-04-11 08:52:00"), chatUser, `<msg><emoji md5="` + strings.ToUpper(topStickerMD5) + `" aeskey="` + stickerKeyHex + `" len="` + fmt.Sprintf("%d", len(stickerEnc)) + `"/></msg>`, nil, nil},
+		{4, 1, ts("2026-04-11 09:05:00"), chatUser, fwdBody, nil, packedRecord(recDir)},
+	})
+
+	// 1. `tg query --has` must find the text-wrapped forwarded record (local_type=1) for image, sticker, and voice!
+	for kind, wantCount := range map[string]int{"image": 2, "video": 1, "sticker": 2, "voice": 1} {
+		qr := e.run(t, "query", "--session", chatUser, "--has", kind, "--format", "json", "--fields", "timestamp",
+			"--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+		if got := strings.Count(qr.Stdout, "\n"); got != wantCount {
+			t.Fatalf("query --has %s returned %d rows, want %d:\n%s", kind, got, wantCount, qr.Stdout)
+		}
+	}
+
+	// Lay out media cache (including a trap file in otherChat that must NEVER leak into chatUser).
+	accountBase := filepath.Join(accountParent, acctFolder)
+	kvDir := filepath.Join(accountBase, "net", "kvcomm")
+	if runtime.GOOS != "windows" {
+		kvDir = paths.KVCommCandidateDirsForAccount(e.Home, accountBase)[0]
+	}
+	if err := os.MkdirAll(kvDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kvDir, fmt.Sprintf("key_%d_0_1_1700000000_1_3600_input.statistic", kvCode)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	chatSum := md5.Sum([]byte(chatUser))
+	otherSum := md5.Sum([]byte(otherChat))
+	chatAttach := filepath.Join(accountBase, "msg", "attach", hex.EncodeToString(chatSum[:]), "2026-04")
+	otherAttach := filepath.Join(accountBase, "msg", "attach", hex.EncodeToString(otherSum[:]), "2026-04")
+
+	for path, data := range map[string][]byte{
+		filepath.Join(chatAttach, "Img", topImgID+".dat"):                                            v2EncryptForTest(kvCode, acctID, topImgBytes),
+		filepath.Join(chatAttach, "Img", "d2_unrelated.dat"):                                         v2EncryptForTest(kvCode, acctID, topImgBytes),
+		filepath.Join(otherAttach, "Img", "d2.dat"):                                                  v2EncryptForTest(kvCode, acctID, topImgBytes),
+		filepath.Join(accountBase, "msg", "video", "2026-04", topVidID+".mp4"):                       topVidMP4,
+		filepath.Join(accountBase, "cache", "2026-04", "Emoticon", topStickerMD5[:2], topStickerMD5): stickerEnc,
+		filepath.Join(accountBase, "cache", "2026-04", "Emoticon", fwdStickerMD5[:2], fwdStickerMD5): fwdStickerPlain,
+		filepath.Join(chatAttach, "Rec", recDir, "Img", "0"):                                         v2EncryptForTest(kvCode, acctID, fwdImgMain),
+		filepath.Join(chatAttach, "Rec", recDir, "Img", "0_t"):                                       v2EncryptForTest(kvCode, acctID, fwdImgThumb),
+		filepath.Join(chatAttach, "Rec", recDir, "A", "2.amr"):                                       fwdVoiceAMR,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 2. `tg messages` must emit lowercase 32-hex tags across all items.
+	msgsOut := e.run(t, "messages", chatUser, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	for _, wantTag := range []string{
+		"[img:" + topImgID + "]",
+		"[video 640x360 " + topVidID + "]",
+		"[sticker:" + topStickerMD5 + "]",
+		"[img:" + fwdImgID + "]",
+		"[sticker:" + fwdStickerMD5 + "]",
+		"[voice 3s " + fwdVoiceMD5 + "]",
+	} {
+		if !strings.Contains(msgsOut.Stdout, wantTag) {
+			t.Errorf("tg messages missing %q:\n%s", wantTag, msgsOut.Stdout)
+		}
+	}
+
+	// 3. `tg media` resolves top-level image, top-level MP4 video, AES-encrypted sticker,
+	// forwarded image, forwarded image's separate thumbfullmd5, and forwarded sticker!
+	mediaOut := filepath.Join(e.Tmp, "unified-media")
+	mr := e.run(t, "media", chatUser,
+		"[img:"+topImgID+"]",
+		"[video 640x360 "+topVidID+"]",
+		"[sticker:"+topStickerMD5+"]",
+		fwdImgID,
+		fwdImgThumbID,
+		"[sticker:"+fwdStickerMD5+"]",
+		"--output", mediaOut, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	mr.stdoutHas(t,
+		topImgID+"  standard  ",
+		topVidID+"  video  ",
+		topStickerMD5+"  sticker  ",
+		fwdImgID+"  original  ",
+		fwdImgThumbID+"  thumbnail  ",
+		fwdStickerMD5+"  sticker  ",
+	)
+	assertFile(t, filepath.Join(mediaOut, topImgID+".jpg"), topImgBytes, 0o600)
+	assertFile(t, filepath.Join(mediaOut, topVidID+".mp4"), topVidMP4, 0o600)
+	assertFile(t, filepath.Join(mediaOut, topStickerMD5+".png"), stickerPlain, 0o600)
+	assertFile(t, filepath.Join(mediaOut, fwdImgID+".jpg"), fwdImgMain, 0o600)
+	assertFile(t, filepath.Join(mediaOut, fwdImgThumbID+".jpg"), fwdImgThumb, 0o600)
+	assertFile(t, filepath.Join(mediaOut, fwdStickerMD5+".gif"), fwdStickerPlain, 0o600)
+
+	// 4. `tg export --json` exports every cached item (including high-32-bit top-level rows,
+	// forwarded sticker, and forwarded voice) while reporting `d2` and `missingVoiceMD5` as missing
+	// (never colliding with `d2_unrelated.dat` or `otherChat`'s `d2.dat`).
+	exportOut := filepath.Join(e.Tmp, "unified-export")
+	er := e.run(t, "export", chatUser, "--output", exportOut, "--json", "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+
+	var doc struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status           string `json:"status"`
+			MediaStatus      string `json:"media_status"`
+			MediaCount       int    `json:"media_count"`
+			MediaTotal       int    `json:"media_total"`
+			MediaUnavailable int    `json:"media_unavailable"`
+			Media            []struct {
+				Status        string `json:"status"`
+				Category      string `json:"category"`
+				MessageIndex  int    `json:"message_index"`
+				ForwardedSlot string `json:"forwarded_slot"`
+				MediaID       string `json:"media_id"`
+				Name          string `json:"name"`
+			} `json:"media"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(er.Stdout), &doc); err != nil {
+		t.Fatalf("export --json: %v\n%s", err, er.Stdout)
+	}
+	// Expected manifest:
+	//   exported (6): topImgID, fwdImgID, topVidID, topStickerMD5, fwdStickerMD5, fwdVoiceMD5
+	//   missing  (2): d2 (slot 4 image), missingVoiceMD5 (slot 3 voice)
+	if !doc.Success || doc.Data.Status != "partial" || doc.Data.MediaStatus != "partial" ||
+		doc.Data.MediaCount != 6 || doc.Data.MediaTotal != 8 || doc.Data.MediaUnavailable != 2 {
+		t.Fatalf("unexpected unified export summary: %+v\nraw:\n%s", doc.Data, er.Stdout)
+	}
+
+	gotStatus := map[string]string{}
+	for _, it := range doc.Data.Media {
+		gotStatus[it.Category+":"+it.MediaID] = it.Status
+	}
+	for wantKey, wantSt := range map[string]string{
+		"image:" + topImgID:        "exported",
+		"image:" + fwdImgID:        "exported",
+		"image:d2":                 "missing",
+		"video:" + topVidID:        "exported",
+		"sticker:" + topStickerMD5: "exported",
+		"sticker:" + fwdStickerMD5: "exported",
+		"voice:" + fwdVoiceMD5:     "exported",
+		"voice:" + missingVoiceMD5: "missing",
+	} {
+		if gotStatus[wantKey] != wantSt {
+			t.Errorf("manifest[%s] = %q, want %q (full: %+v)", wantKey, gotStatus[wantKey], wantSt, doc.Data.Media)
+		}
+	}
+}

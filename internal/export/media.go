@@ -186,9 +186,21 @@ type mediaPlan struct {
 	skipped []plannedEntry
 }
 
-// planMedia inspects every media/attachment reference across msgs, numbering
-// exportable jobs from 1 in export order (images, videos, stickers, files) and
-// recording explicit missing or ambiguous entries for uncached/conflicting items.
+func messageAttachments(m message) []decode.Attachment {
+	if m.attachments != nil {
+		return m.attachments
+	}
+	return decode.ExtractAttachments(decode.Raw{
+		LocalType: m.Type,
+		Body:      m.rawBody,
+		Packed:    m.packed,
+	})
+}
+
+// planMedia inspects every attachment across msgs via decode.ExtractAttachments,
+// numbering exportable jobs from 1 in export order (images, videos, stickers,
+// files) and recording explicit missing or ambiguous entries for uncached or
+// conflicting items.
 func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 	var plan mediaPlan
 	nextOrder := func() int {
@@ -212,14 +224,16 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 		missingErr = errors.New("local media cache directory not found")
 	}
 
-	forwardedByID := map[string][]media.ForwardedRef{}
+	perMsg := make([][]decode.Attachment, len(msgs))
+	forwardedImagesByID := map[string][]media.ForwardedRef{}
 	forwardedVideosByMD5 := map[string][]media.ForwardedRef{}
 	forwardedCoversByMD5 := map[string][]media.ForwardedRef{}
+
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
-		embeddedImgs := decode.ExtractForwardedImages(m.Type, m.rawBody)
-		embeddedVids := decode.ExtractForwardedVideos(m.Type, m.rawBody)
-		if len(embeddedImgs) == 0 && len(embeddedVids) == 0 {
+		atts := messageAttachments(m)
+		perMsg[i] = atts
+		if len(atts) == 0 {
 			continue
 		}
 		recordDir := m.recordDir
@@ -227,43 +241,48 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 			recordDir = decode.ExtractRecordDir(m.packed)
 		}
 		month := messageMonth(m)
-		for _, img := range embeddedImgs {
-			if img.ID == "" || !fileSafeID(img.ID) {
+		for _, a := range atts {
+			if !a.Forwarded {
 				continue
 			}
-			forwardedByID[img.ID] = append(forwardedByID[img.ID], media.ForwardedRef{
-				Kind:      media.ForwardedImageKind,
-				RecordDir: recordDir,
-				LocalID:   m.localID,
-				Month:     month,
-				Slot:      img.Slot,
-				DataSize:  img.DataSize,
-				ThumbSize: img.ThumbSize,
-			})
-		}
-		for _, vid := range embeddedVids {
-			if media.IsMediaID(vid.FullMD5) {
-				forwardedVideosByMD5[vid.FullMD5] = append(forwardedVideosByMD5[vid.FullMD5], media.ForwardedRef{
-					Kind:      media.ForwardedVideoKind,
-					RecordDir: recordDir,
-					LocalID:   m.localID,
-					Month:     month,
-					Slot:      vid.Slot,
-					DataFmt:   vid.DataFmt,
-					DataSize:  vid.DataSize,
-					FullMD5:   vid.FullMD5,
-				})
-			}
-			if media.IsMediaID(vid.ThumbFullMD5) {
-				forwardedCoversByMD5[vid.ThumbFullMD5] = append(forwardedCoversByMD5[vid.ThumbFullMD5], media.ForwardedRef{
-					Kind:      media.ForwardedVideoCoverKind,
-					RecordDir: recordDir,
-					LocalID:   m.localID,
-					Month:     month,
-					Slot:      vid.Slot,
-					ThumbSize: vid.ThumbSize,
-					ThumbMD5:  vid.ThumbFullMD5,
-				})
+			switch a.Kind {
+			case decode.AttachmentImage:
+				if a.ID != "" && fileSafeID(a.ID) {
+					forwardedImagesByID[a.ID] = append(forwardedImagesByID[a.ID], media.ForwardedRef{
+						Kind:      media.ForwardedImageKind,
+						RecordDir: recordDir,
+						LocalID:   m.localID,
+						Month:     month,
+						Slot:      a.Slot,
+						DataSize:  a.DataSize,
+						ThumbSize: a.ThumbSize,
+					})
+				}
+			case decode.AttachmentVideo:
+				if media.IsMediaID(a.FullMD5) {
+					forwardedVideosByMD5[a.FullMD5] = append(forwardedVideosByMD5[a.FullMD5], media.ForwardedRef{
+						Kind:      media.ForwardedVideoKind,
+						RecordDir: recordDir,
+						LocalID:   m.localID,
+						Month:     month,
+						Slot:      a.Slot,
+						DataFmt:   a.Ext,
+						DataSize:  a.DataSize,
+						FullMD5:   a.FullMD5,
+					})
+				}
+			case decode.AttachmentVideoCover:
+				if media.IsMediaID(a.ThumbFullMD5) {
+					forwardedCoversByMD5[a.ThumbFullMD5] = append(forwardedCoversByMD5[a.ThumbFullMD5], media.ForwardedRef{
+						Kind:      media.ForwardedVideoCoverKind,
+						RecordDir: recordDir,
+						LocalID:   m.localID,
+						Month:     month,
+						Slot:      a.Slot,
+						ThumbSize: a.ThumbSize,
+						ThumbMD5:  a.ThumbFullMD5,
+					})
+				}
 			}
 		}
 	}
@@ -271,54 +290,60 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 	// 1. Top-level and forwarded images.
 	seenImages := map[string]bool{}
 	for msgIdx, m := range msgs {
-		if m.Type == 3 {
-			id := mediaIdentifier(m)
-			if id == "" || !fileSafeID(id) || seenImages[id] {
+		for _, a := range perMsg[msgIdx] {
+			if a.Kind != decode.AttachmentImage {
 				continue
 			}
-			seenImages[id] = true
+			if !a.Forwarded {
+				id := a.ID
+				if id == "" || !fileSafeID(id) || seenImages[id] {
+					continue
+				}
+				seenImages[id] = true
+				prov := provenance{
+					Category:     "image",
+					MessageIndex: msgIdx,
+					LocalID:      m.localID,
+					Timestamp:    m.Timestamp,
+					MediaID:      id,
+				}
+				if !src.ok {
+					addSkipped(MediaMissing, missingErr, prov)
+					continue
+				}
+				cands := resolveImageCandidates(src, id)
+				if len(cands) == 0 {
+					addSkipped(MediaMissing, missingErr, prov)
+					continue
+				}
+				addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Image, stem: id, prov: prov})
+				continue
+			}
+
+			if a.ID == "" || !fileSafeID(a.ID) || seenImages[a.ID] {
+				continue
+			}
+			seenImages[a.ID] = true
 			prov := provenance{
-				Category:     "image",
-				MessageIndex: msgIdx,
-				LocalID:      m.localID,
-				Timestamp:    m.Timestamp,
-				MediaID:      id,
-			}
-			if !src.ok {
-				addSkipped(MediaMissing, missingErr, prov)
-				continue
-			}
-			cands := resolveImageCandidates(src, id)
-			if len(cands) == 0 {
-				addSkipped(MediaMissing, missingErr, prov)
-				continue
-			}
-			addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Image, stem: id, prov: prov})
-			continue
-		}
-		for _, img := range decode.ExtractForwardedImages(m.Type, m.rawBody) {
-			if img.ID == "" || !fileSafeID(img.ID) || seenImages[img.ID] {
-				continue
-			}
-			seenImages[img.ID] = true
-			prov := provenance{
-				Category:      "image",
-				MessageIndex:  msgIdx,
-				LocalID:       m.localID,
-				Timestamp:     m.Timestamp,
-				ForwardedSlot: img.Slot,
-				MediaID:       img.ID,
+				Category:          "image",
+				MessageIndex:      msgIdx,
+				LocalID:           m.localID,
+				Timestamp:         m.Timestamp,
+				ForwardedSlot:     a.Slot,
+				ForwardedDataType: a.DataType,
+				MediaID:           a.ID,
+				ExpectedSize:      a.DataSize,
 			}
 			if !src.ok {
 				addSkipped(MediaMissing, missingErr, prov)
 				continue
 			}
 			var cands []string
-			for _, loc := range src.cache.FindAllForwarded(forwardedByID[img.ID], media.Original) {
+			for _, loc := range src.cache.FindAllForwarded(forwardedImagesByID[a.ID], media.Original) {
 				cands = appendUniquePath(cands, loc.Path)
 			}
-			if src.index != nil {
-				for _, p := range src.index.FindAll(media.Image, img.ID) {
+			if src.index != nil && media.IsMediaID(a.ID) {
+				for _, p := range src.index.FindAll(media.Image, a.ID) {
 					cands = appendUniquePath(cands, p)
 				}
 			}
@@ -326,7 +351,7 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 				addSkipped(MediaMissing, missingErr, prov)
 				continue
 			}
-			addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Image, stem: img.ID, prov: prov})
+			addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Image, stem: a.ID, prov: prov})
 		}
 	}
 
@@ -334,54 +359,53 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 	seenVideos := map[string]bool{}
 	seenCovers := map[string]bool{}
 	for msgIdx, m := range msgs {
-		if m.Type == 43 {
-			id := mediaIdentifier(m)
-			if id == "" || !fileSafeID(id) || seenVideos[id] {
-				continue
-			}
-			seenVideos[id] = true
-			prov := provenance{
-				Category:     "video",
-				MessageIndex: msgIdx,
-				LocalID:      m.localID,
-				Timestamp:    m.Timestamp,
-				MediaID:      id,
-			}
-			if !src.ok {
-				addSkipped(MediaMissing, missingErr, prov)
-				continue
-			}
-			var cands []string
-			if src.index != nil {
-				cands = src.index.FindAll(media.Video, id)
-			}
-			if len(cands) == 0 {
-				addSkipped(MediaMissing, missingErr, prov)
-				continue
-			}
-			addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Video, stem: id, prov: prov})
-			continue
-		}
-
-		fwdVideos := decode.ExtractForwardedVideos(m.Type, m.rawBody)
-		if len(fwdVideos) == 0 {
-			continue
-		}
 		recordDir := m.recordDir
 		if recordDir == "" {
 			recordDir = decode.ExtractRecordDir(m.packed)
 		}
 		month := messageMonth(m)
-		for _, v := range fwdVideos {
-			videoStem, coverStem := forwardedVideoStems(v, username, msgIdx)
-			videoFmt := v.DataFmt
-			if videoFmt == "" {
-				videoFmt = "mp4"
-			}
+		for _, a := range perMsg[msgIdx] {
+			switch {
+			case !a.Forwarded && a.Kind == decode.AttachmentVideo:
+				id := a.ID
+				if id == "" || !fileSafeID(id) || seenVideos[id] {
+					continue
+				}
+				seenVideos[id] = true
+				prov := provenance{
+					Category:     "video",
+					MessageIndex: msgIdx,
+					LocalID:      m.localID,
+					Timestamp:    m.Timestamp,
+					MediaID:      id,
+					ExpectedSize: a.DataSize,
+					Duration:     a.Duration,
+				}
+				if !src.ok {
+					addSkipped(MediaMissing, missingErr, prov)
+					continue
+				}
+				var cands []string
+				if src.index != nil {
+					cands = src.index.FindAll(media.Video, id)
+				}
+				if len(cands) == 0 {
+					addSkipped(MediaMissing, missingErr, prov)
+					continue
+				}
+				addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Video, stem: id, prov: prov})
 
-			if !seenVideos[videoStem] {
+			case a.Forwarded && a.Kind == decode.AttachmentVideo:
+				videoStem, _ := forwardedVideoStemsFromAttachment(a, username, msgIdx)
+				if seenVideos[videoStem] {
+					continue
+				}
 				seenVideos[videoStem] = true
-				videoMediaID := v.FullMD5
+				videoFmt := a.Ext
+				if videoFmt == "" {
+					videoFmt = "mp4"
+				}
+				videoMediaID := a.FullMD5
 				if videoMediaID == "" {
 					videoMediaID = videoStem
 				}
@@ -390,53 +414,56 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 					MessageIndex:      msgIdx,
 					LocalID:           m.localID,
 					Timestamp:         m.Timestamp,
-					ForwardedSlot:     v.Slot,
-					ForwardedDataType: v.DataType,
+					ForwardedSlot:     a.Slot,
+					ForwardedDataType: a.DataType,
 					MediaID:           videoMediaID,
-					OriginalName:      v.Title,
-					ExpectedSize:      v.DataSize,
+					OriginalName:      a.Title,
+					ExpectedSize:      a.DataSize,
 					Format:            videoFmt,
-					Duration:          v.Duration,
+					Duration:          a.Duration,
 				}
 				if !src.ok {
 					addSkipped(MediaMissing, missingErr, videoProv)
-				} else {
-					refs := []media.ForwardedRef{{
-						Kind:      media.ForwardedVideoKind,
-						RecordDir: recordDir,
-						LocalID:   m.localID,
-						Month:     month,
-						Slot:      v.Slot,
-						DataFmt:   v.DataFmt,
-						DataSize:  v.DataSize,
-						FullMD5:   v.FullMD5,
-					}}
-					if media.IsMediaID(v.FullMD5) {
-						refs = append(refs, forwardedVideosByMD5[v.FullMD5]...)
-					}
-					var cands []string
-					for _, loc := range src.cache.FindAllForwarded(refs, media.Original) {
-						cands = appendUniquePath(cands, loc.Path)
-					}
-					if len(cands) == 0 {
-						addSkipped(MediaMissing, missingErr, videoProv)
-					} else {
-						addJob(mediaJob{
-							kind:     jobForwardedVideo,
-							srcs:     cands,
-							category: media.Video,
-							stem:     videoStem,
-							wantSize: v.DataSize,
-							wantMD5:  v.FullMD5,
-							prov:     videoProv,
-						})
-					}
+					continue
 				}
-			}
+				refs := []media.ForwardedRef{{
+					Kind:      media.ForwardedVideoKind,
+					RecordDir: recordDir,
+					LocalID:   m.localID,
+					Month:     month,
+					Slot:      a.Slot,
+					DataFmt:   a.Ext,
+					DataSize:  a.DataSize,
+					FullMD5:   a.FullMD5,
+				}}
+				if media.IsMediaID(a.FullMD5) {
+					refs = append(refs, forwardedVideosByMD5[a.FullMD5]...)
+				}
+				var cands []string
+				for _, loc := range src.cache.FindAllForwarded(refs, media.Original) {
+					cands = appendUniquePath(cands, loc.Path)
+				}
+				if len(cands) == 0 {
+					addSkipped(MediaMissing, missingErr, videoProv)
+					continue
+				}
+				addJob(mediaJob{
+					kind:     jobForwardedVideo,
+					srcs:     cands,
+					category: media.Video,
+					stem:     videoStem,
+					wantSize: a.DataSize,
+					wantMD5:  a.FullMD5,
+					prov:     videoProv,
+				})
 
-			if !seenCovers[coverStem] {
+			case a.Forwarded && a.Kind == decode.AttachmentVideoCover:
+				_, coverStem := forwardedVideoStemsFromAttachment(a, username, msgIdx)
+				if seenCovers[coverStem] {
+					continue
+				}
 				seenCovers[coverStem] = true
-				coverMediaID := v.ThumbFullMD5
+				coverMediaID := a.ThumbFullMD5
 				if coverMediaID == "" {
 					coverMediaID = coverStem
 				}
@@ -445,87 +472,156 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 					MessageIndex:      msgIdx,
 					LocalID:           m.localID,
 					Timestamp:         m.Timestamp,
-					ForwardedSlot:     v.Slot,
-					ForwardedDataType: v.DataType,
+					ForwardedSlot:     a.Slot,
+					ForwardedDataType: a.DataType,
 					MediaID:           coverMediaID,
-					OriginalName:      v.Title,
-					ExpectedSize:      v.ThumbSize,
-					Duration:          v.Duration,
+					OriginalName:      a.Title,
+					ExpectedSize:      a.ThumbSize,
+					Duration:          a.Duration,
 				}
 				if !src.ok {
 					addSkipped(MediaMissing, missingErr, coverProv)
-				} else {
-					refs := []media.ForwardedRef{{
-						Kind:      media.ForwardedVideoCoverKind,
-						RecordDir: recordDir,
-						LocalID:   m.localID,
-						Month:     month,
-						Slot:      v.Slot,
-						ThumbSize: v.ThumbSize,
-						ThumbMD5:  v.ThumbFullMD5,
-					}}
-					if media.IsMediaID(v.ThumbFullMD5) {
-						refs = append(refs, forwardedCoversByMD5[v.ThumbFullMD5]...)
-					}
-					var cands []string
-					allFallback := true
-					for _, loc := range src.cache.FindAllForwarded(refs, media.Original) {
-						cands = appendUniquePath(cands, loc.Path)
-						if !loc.FallbackScan {
-							allFallback = false
-						}
-					}
-					if len(cands) == 0 {
-						addSkipped(MediaMissing, missingErr, coverProv)
-					} else {
-						addJob(mediaJob{
-							kind:        jobCached,
-							srcs:        cands,
-							allFallback: allFallback,
-							category:    media.Image,
-							stem:        coverStem,
-							wantSize:    v.ThumbSize,
-							wantMD5:     v.ThumbFullMD5,
-							prov:        coverProv,
-						})
+					continue
+				}
+				refs := []media.ForwardedRef{{
+					Kind:      media.ForwardedVideoCoverKind,
+					RecordDir: recordDir,
+					LocalID:   m.localID,
+					Month:     month,
+					Slot:      a.Slot,
+					ThumbSize: a.ThumbSize,
+					ThumbMD5:  a.ThumbFullMD5,
+				}}
+				if media.IsMediaID(a.ThumbFullMD5) {
+					refs = append(refs, forwardedCoversByMD5[a.ThumbFullMD5]...)
+				}
+				var cands []string
+				allFallback := true
+				for _, loc := range src.cache.FindAllForwarded(refs, media.Original) {
+					cands = appendUniquePath(cands, loc.Path)
+					if !loc.FallbackScan {
+						allFallback = false
 					}
 				}
+				if len(cands) == 0 {
+					addSkipped(MediaMissing, missingErr, coverProv)
+					continue
+				}
+				addJob(mediaJob{
+					kind:        jobCached,
+					srcs:        cands,
+					allFallback: allFallback,
+					category:    media.Image,
+					stem:        coverStem,
+					wantSize:    a.ThumbSize,
+					wantMD5:     a.ThumbFullMD5,
+					prov:        coverProv,
+				})
 			}
 		}
 	}
 
-	// 3. Stickers.
+	// 3. Top-level and forwarded stickers.
 	seenStickers := map[string]bool{}
 	for msgIdx, m := range msgs {
-		if m.Type != 47 {
-			continue
+		recordDir := m.recordDir
+		if recordDir == "" {
+			recordDir = decode.ExtractRecordDir(m.packed)
 		}
-		info := decode.ParseStickerInfo(m.rawBody)
-		if info.MD5 == "" {
-			continue
-		}
-		id := info.Identifier()
-		if id != "" {
-			if seenStickers[id] {
+		month := messageMonth(m)
+		for _, a := range perMsg[msgIdx] {
+			if a.Kind != decode.AttachmentSticker {
 				continue
 			}
-			seenStickers[id] = true
-		}
-		prov := provenance{
-			Category:     "sticker",
-			MessageIndex: msgIdx,
-			LocalID:      m.localID,
-			Timestamp:    m.Timestamp,
-			MediaID:      info.MD5,
-		}
-		if !src.ok {
-			addSkipped(MediaMissing, missingErr, prov)
-			continue
-		}
-		if p, ok := media.FindCachedSticker(src.base, info.MD5); ok {
-			addJob(mediaJob{kind: jobSticker, srcs: []string{p}, sticker: info, prov: prov})
-		} else {
-			addSkipped(MediaMissing, missingErr, prov)
+			if !a.Forwarded {
+				info := a.Sticker
+				if info.MD5 == "" {
+					continue
+				}
+				dedupKey := a.ID
+				if dedupKey == "" {
+					dedupKey = info.MD5
+				}
+				if seenStickers[dedupKey] {
+					continue
+				}
+				seenStickers[dedupKey] = true
+				prov := provenance{
+					Category:     "sticker",
+					MessageIndex: msgIdx,
+					LocalID:      m.localID,
+					Timestamp:    m.Timestamp,
+					MediaID:      info.MD5,
+					ExpectedSize: a.DataSize,
+				}
+				if !src.ok {
+					addSkipped(MediaMissing, missingErr, prov)
+					continue
+				}
+				if p, ok := media.FindCachedSticker(src.base, info.MD5); ok {
+					addJob(mediaJob{kind: jobSticker, srcs: []string{p}, sticker: info, prov: prov})
+				} else {
+					addSkipped(MediaMissing, missingErr, prov)
+				}
+				continue
+			}
+
+			dedupKey := a.ID
+			if dedupKey == "" {
+				dedupKey = fmt.Sprintf("fwd_sticker_%d_%s", msgIdx, a.Slot)
+			}
+			if seenStickers[dedupKey] {
+				continue
+			}
+			seenStickers[dedupKey] = true
+			prov := provenance{
+				Category:          "sticker",
+				MessageIndex:      msgIdx,
+				LocalID:           m.localID,
+				Timestamp:         m.Timestamp,
+				ForwardedSlot:     a.Slot,
+				ForwardedDataType: a.DataType,
+				MediaID:           a.ID,
+				OriginalName:      a.Title,
+				ExpectedSize:      a.DataSize,
+				Format:            a.Ext,
+			}
+			if !src.ok {
+				addSkipped(MediaMissing, missingErr, prov)
+				continue
+			}
+			if media.IsMediaID(a.FullMD5) {
+				if p, ok := media.FindCachedSticker(src.base, a.FullMD5); ok {
+					addJob(mediaJob{kind: jobSticker, srcs: []string{p}, sticker: a.Sticker, prov: prov})
+					continue
+				}
+			}
+			var recCands []string
+			for _, loc := range src.cache.FindAllForwarded([]media.ForwardedRef{{
+				Kind:      media.ForwardedImageKind,
+				RecordDir: recordDir,
+				LocalID:   m.localID,
+				Month:     month,
+				Slot:      a.Slot,
+				DataSize:  a.DataSize,
+				ThumbSize: a.ThumbSize,
+			}}, media.Original) {
+				recCands = appendUniquePath(recCands, loc.Path)
+			}
+			if len(recCands) == 0 {
+				addSkipped(MediaMissing, missingErr, prov)
+				continue
+			}
+			stem := fmt.Sprintf("%s_Sticker_47_%04d", decode.SanitizeFilename(username), len(plan.jobs)+1)
+			addJob(mediaJob{
+				kind:     jobCached,
+				srcs:     recCands,
+				category: media.Image,
+				stem:     stem,
+				wantSize: a.DataSize,
+				wantMD5:  a.FullMD5,
+				prov:     prov,
+			})
 		}
 	}
 
@@ -562,69 +658,79 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 	}
 
 	for msgIdx, m := range msgs {
-		if att, ok := decode.ParseFileAttachment(m.Type, m.rawBody, m.packed); ok {
-			origName := att.Title
-			if origName == "" {
-				origName = att.StoredName
-			}
-			var mediaID string
-			if media.IsMediaID(att.MD5) {
-				mediaID = att.MD5
-			}
-			prov := provenance{
-				Category:     "file",
-				MessageIndex: msgIdx,
-				LocalID:      m.localID,
-				Timestamp:    m.Timestamp,
-				MediaID:      mediaID,
-				OriginalName: origName,
-			}
-			resolveAndPlanFile(media.FileSpec{
-				StoredName: att.StoredName,
-				Title:      att.Title,
-				Ext:        att.Ext,
-				Size:       att.TotalLen,
-				MD5:        att.MD5,
-				Month:      messageMonth(m),
-			}, fileExportType(m.Type), prov)
-			continue
-		}
-
-		fwdFiles := decode.ExtractForwardedFiles(m.Type, m.rawBody)
-		if len(fwdFiles) == 0 {
-			continue
-		}
 		recordDir := m.recordDir
 		if recordDir == "" {
 			recordDir = decode.ExtractRecordDir(m.packed)
 		}
 		month := messageMonth(m)
-		for _, ff := range fwdFiles {
+		for _, a := range perMsg[msgIdx] {
+			if a.Kind != decode.AttachmentFile {
+				continue
+			}
+			if !a.Forwarded {
+				if a.StoredName == "" && a.Title == "" && a.FullMD5 == "" {
+					continue
+				}
+				origName := a.Title
+				if origName == "" {
+					origName = a.StoredName
+				}
+				var mediaID string
+				if media.IsMediaID(a.FullMD5) {
+					mediaID = a.FullMD5
+				}
+				prov := provenance{
+					Category:     "file",
+					MessageIndex: msgIdx,
+					LocalID:      m.localID,
+					Timestamp:    m.Timestamp,
+					MediaID:      mediaID,
+					OriginalName: origName,
+					ExpectedSize: a.DataSize,
+					Format:       a.Ext,
+				}
+				resolveAndPlanFile(media.FileSpec{
+					StoredName: a.StoredName,
+					Title:      a.Title,
+					Ext:        a.Ext,
+					Size:       a.DataSize,
+					MD5:        a.FullMD5,
+					Month:      month,
+				}, fileExportType(m.Type), prov)
+				continue
+			}
+
+			if a.Title == "" && a.Ext == "" && a.FullMD5 == "" {
+				continue
+			}
 			var mediaID string
-			if media.IsMediaID(ff.MD5) {
-				mediaID = ff.MD5
+			if media.IsMediaID(a.FullMD5) {
+				mediaID = a.FullMD5
 			}
 			prov := provenance{
-				Category:      "file",
-				MessageIndex:  msgIdx,
-				LocalID:       m.localID,
-				Timestamp:     m.Timestamp,
-				ForwardedSlot: ff.Slot,
-				MediaID:       mediaID,
-				OriginalName:  ff.Title,
+				Category:          "file",
+				MessageIndex:      msgIdx,
+				LocalID:           m.localID,
+				Timestamp:         m.Timestamp,
+				ForwardedSlot:     a.Slot,
+				ForwardedDataType: a.DataType,
+				MediaID:           mediaID,
+				OriginalName:      a.Title,
+				ExpectedSize:      a.DataSize,
+				Format:            a.Ext,
 			}
 			resolveAndPlanFile(media.FileSpec{
-				Title: ff.Title,
-				Ext:   ff.Ext,
-				Size:  ff.DataSize,
-				MD5:   ff.MD5,
+				Title: a.Title,
+				Ext:   a.Ext,
+				Size:  a.DataSize,
+				MD5:   a.FullMD5,
 				Month: month,
 				Forwarded: &media.ForwardedRef{
 					RecordDir: recordDir,
 					LocalID:   m.localID,
 					Month:     month,
-					Slot:      ff.Slot,
-					DataSize:  ff.DataSize,
+					Slot:      a.Slot,
+					DataSize:  a.DataSize,
 				},
 			}, 49, prov)
 		}
@@ -632,17 +738,17 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 	return plan
 }
 
-func forwardedVideoStems(v decode.ForwardedVideo, username string, msgIdx int) (videoStem, coverStem string) {
+func forwardedVideoStemsFromAttachment(a decode.Attachment, username string, msgIdx int) (videoStem, coverStem string) {
 	switch {
-	case v.FullMD5 != "" && fileSafeID(v.FullMD5):
-		videoStem = v.FullMD5
-	case v.DataID != "" && fileSafeID(v.DataID):
-		videoStem = v.DataID
+	case a.FullMD5 != "" && fileSafeID(a.FullMD5):
+		videoStem = a.FullMD5
+	case a.DataID != "" && fileSafeID(a.DataID):
+		videoStem = a.DataID
 	default:
-		videoStem = fmt.Sprintf("%s_Video_%d_m%d_%s", decode.SanitizeFilename(username), v.DataType, msgIdx+1, strings.ReplaceAll(v.Slot, "_", "-"))
+		videoStem = fmt.Sprintf("%s_Video_%d_m%d_%s", decode.SanitizeFilename(username), a.DataType, msgIdx+1, strings.ReplaceAll(a.Slot, "_", "-"))
 	}
-	if v.ThumbFullMD5 != "" && fileSafeID(v.ThumbFullMD5) && v.ThumbFullMD5 != videoStem {
-		coverStem = v.ThumbFullMD5
+	if a.ThumbFullMD5 != "" && fileSafeID(a.ThumbFullMD5) && a.ThumbFullMD5 != videoStem {
+		coverStem = a.ThumbFullMD5
 	} else {
 		coverStem = videoStem + "_cover"
 	}
@@ -682,29 +788,6 @@ func messageMonth(m message) string {
 	return ""
 }
 
-// mediaIdentifier is the cache id of an image or video message: the packed
-// metadata filename, else the XML aeskey, else the cdnthumburl.
-func mediaIdentifier(m message) string {
-	if len(m.packed) > 0 {
-		if v2, ok := decode.ParsePackedV2(m.packed); ok {
-			if v2.Image != nil && v2.Image.Filename != "" {
-				return v2.Image.Filename
-			}
-			if v2.Video != nil && v2.Video.Filename != "" {
-				return v2.Video.Filename
-			}
-		}
-		if v1, ok := decode.ParsePackedV1(m.packed); ok && v1.Filename != "" {
-			return v1.Filename
-		}
-	}
-	if v, ok := decode.ExtractXMLAttr(m.rawBody, "aeskey"); ok {
-		return v
-	}
-	v, _ := decode.ExtractXMLAttr(m.rawBody, "cdnthumburl")
-	return v
-}
-
 // fileSafeID reports whether a media id can be a file name as is.
 func fileSafeID(id string) bool {
 	if len(id) > 128 || strings.HasPrefix(id, ".") {
@@ -719,31 +802,27 @@ func fileSafeID(id string) bool {
 	return true
 }
 
-// fileIdentifier names a file message's attachment: the packed metadata
-// filename, else the XML title, else the basename of a plain path body.
-func fileIdentifier(m message) string {
-	if len(m.packed) > 0 {
-		if v2, ok := decode.ParsePackedV2(m.packed); ok && v2.File != nil {
-			if id := v2.File.Identifier(); id != "" {
-				return id
-			}
-		}
-	}
-	if info, ok := decode.ParseFileInfo(m.rawBody); ok && strings.TrimSpace(info.Title) != "" {
-		return info.Title
-	}
-	body := strings.TrimSpace(m.rawBody)
-	if body == "" || strings.HasPrefix(body, "<") {
-		return ""
-	}
-	return strings.TrimSpace(body[strings.LastIndexByte(body, '/')+1:])
-}
-
 func fileExportType(localType int64) int {
-	if sub, ok := decode.AppMessageSubtype(localType); localType == 62 || ok && sub == 62 {
+	if sub, ok := decode.AppMessageSubtype(localType); decode.LocalTypeLow32(localType) == 62 || ok && sub == 62 {
 		return 62
 	}
 	return 49
+}
+
+// fileIdentifier names a file message's attachment via decode.ParseFileAttachment.
+func fileIdentifier(m message) string {
+	localType := m.Type
+	if localType == 0 {
+		localType = 62
+	}
+	att, ok := decode.ParseFileAttachment(localType, m.rawBody, m.packed)
+	if !ok {
+		return ""
+	}
+	if att.StoredName != "" {
+		return att.StoredName
+	}
+	return att.Title
 }
 
 // exportMedia runs the planned jobs into dir, converts pending HEVC pictures
@@ -955,86 +1034,186 @@ func exportSticker(j mediaJob, dir, username string, ffmpeg func() (string, erro
 	return outcomeFrom(j.index, MediaFailed, "", errors.New("cached sticker could not be decoded"), j.prov)
 }
 
-// exportVoices saves the chat's voice messages, numbered from start.
-func exportVoices(e env.Env, st *store.Store, username, dir string, start int, msgs []message) ([]MediaOutcome, error) {
+// exportVoices saves the chat's top-level and forwarded voice messages,
+// numbered from start.
+func exportVoices(e env.Env, st *store.Store, src mediaSources, username, dir string, start int, msgs []message) ([]MediaOutcome, error) {
 	voiceMsgByLocalID := map[int64]int{}
 	for idx, m := range msgs {
-		if decode.TypeOf(m.Type) == decode.TypeVoice && m.localID > 0 {
-			voiceMsgByLocalID[m.localID] = idx
+		for _, a := range messageAttachments(m) {
+			if !a.Forwarded && a.Kind == decode.AttachmentVoice && m.localID > 0 {
+				voiceMsgByLocalID[m.localID] = idx
+			}
 		}
 	}
 
-	const mediaDB = "message/media_0.db"
-	if !st.Has(mediaDB) {
-		logx.Warnf("Voice media database not found; cached voice export skipped")
-		var missing []MediaOutcome
-		for idx, m := range msgs {
-			if decode.TypeOf(m.Type) == decode.TypeVoice {
-				missing = append(missing, outcomeFrom(0, MediaMissing, "", errors.New("voice media database not found"), provenance{
-					Category:     "voice",
-					MessageIndex: idx,
-					LocalID:      m.localID,
-					Timestamp:    m.Timestamp,
-				}))
+	var dec *voice.Decoder
+	decResolved := false
+	getDecoder := func() *voice.Decoder {
+		if !decResolved {
+			decResolved = true
+			if d, err := voice.ResolveDecoder(e); err != nil {
+				logx.Warnf("Voice WAV decoder unavailable; preserving native voice files: %v", err)
+			} else {
+				dec = &d
 			}
 		}
-		return missing, nil
+		return dec
 	}
-	var dec *voice.Decoder
-	if d, err := voice.ResolveDecoder(e); err != nil {
-		logx.Warnf("Voice WAV decoder unavailable; preserving native voice files: %v", err)
-	} else {
-		dec = &d
-	}
-	conn, err := st.Open(mediaDB)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := voice.LoadRows(conn, username)
-	conn.Close()
-	if err != nil {
-		return nil, err
-	}
+
+	const mediaDB = "message/media_0.db"
+	var out []MediaOutcome
 	exportedLocalIDs := map[int64]bool{}
-	out := make([]MediaOutcome, 0, len(rows))
-	for i, row := range rows {
-		index := start + i
-		p, ok := voice.Sniff(row.Data)
-		if !ok {
-			return nil, fmt.Errorf("Voice #%d export failed: Voice data is empty", index)
+	nextIndex := start
+
+	if !st.Has(mediaDB) {
+		logx.Warnf("Voice media database not found; cached voice export skipped")
+		for idx, m := range msgs {
+			for _, a := range messageAttachments(m) {
+				if !a.Forwarded && a.Kind == decode.AttachmentVoice {
+					out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("voice media database not found"), provenance{
+						Category:     "voice",
+						MessageIndex: idx,
+						LocalID:      m.localID,
+						Timestamp:    m.Timestamp,
+						Duration:     a.Duration,
+					}))
+				}
+			}
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("Voice #%d export failed: cannot create voice dir: %w", index, err)
-		}
-		res, err := voice.Export(p, dec, func(ext string) string {
-			return filepath.Join(dir, fmt.Sprintf("%s_Voice_34_%04d_%d.%s", decode.SanitizeFilename(username), index, row.LocalID, ext))
-		})
+	} else {
+		conn, err := st.Open(mediaDB)
 		if err != nil {
-			return nil, fmt.Errorf("Voice #%d export failed: %w", index, err)
+			return nil, err
 		}
-		if res.Outcome == voice.Native && !errors.Is(res.Reason, voice.ErrNoDecoder) {
-			logx.Warnf("Voice #%d WAV decode failed; preserving native voice: %v", index, res.Reason)
+		rows, err := voice.LoadRows(conn, username)
+		conn.Close()
+		if err != nil {
+			return nil, err
 		}
-		prov := provenance{
-			Category:     "voice",
-			MessageIndex: -1,
-			LocalID:      row.LocalID,
-		}
-		if msgIdx, ok := voiceMsgByLocalID[row.LocalID]; ok {
-			prov.MessageIndex = msgIdx
-			prov.Timestamp = msgs[msgIdx].Timestamp
-		}
-		exportedLocalIDs[row.LocalID] = true
-		out = append(out, outcomeFrom(index, MediaWritten, res.Path, nil, prov))
-	}
-	for idx, m := range msgs {
-		if decode.TypeOf(m.Type) == decode.TypeVoice && (m.localID == 0 || !exportedLocalIDs[m.localID]) {
-			out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("voice payload not found in media database"), provenance{
+		for _, row := range rows {
+			index := nextIndex
+			nextIndex++
+			p, ok := voice.Sniff(row.Data)
+			if !ok {
+				return nil, fmt.Errorf("Voice #%d export failed: Voice data is empty", index)
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, fmt.Errorf("Voice #%d export failed: cannot create voice dir: %w", index, err)
+			}
+			res, err := voice.Export(p, getDecoder(), func(ext string) string {
+				return filepath.Join(dir, fmt.Sprintf("%s_Voice_34_%04d_%d.%s", decode.SanitizeFilename(username), index, row.LocalID, ext))
+			})
+			if err != nil {
+				return nil, fmt.Errorf("Voice #%d export failed: %w", index, err)
+			}
+			if res.Outcome == voice.Native && !errors.Is(res.Reason, voice.ErrNoDecoder) {
+				logx.Warnf("Voice #%d WAV decode failed; preserving native voice: %v", index, res.Reason)
+			}
+			prov := provenance{
 				Category:     "voice",
-				MessageIndex: idx,
-				LocalID:      m.localID,
-				Timestamp:    m.Timestamp,
-			}))
+				MessageIndex: -1,
+				LocalID:      row.LocalID,
+			}
+			if msgIdx, ok := voiceMsgByLocalID[row.LocalID]; ok {
+				prov.MessageIndex = msgIdx
+				prov.Timestamp = msgs[msgIdx].Timestamp
+			}
+			exportedLocalIDs[row.LocalID] = true
+			out = append(out, outcomeFrom(index, MediaWritten, res.Path, nil, prov))
+		}
+		for idx, m := range msgs {
+			for _, a := range messageAttachments(m) {
+				if !a.Forwarded && a.Kind == decode.AttachmentVoice && (m.localID == 0 || !exportedLocalIDs[m.localID]) {
+					out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("voice payload not found in media database"), provenance{
+						Category:     "voice",
+						MessageIndex: idx,
+						LocalID:      m.localID,
+						Timestamp:    m.Timestamp,
+						Duration:     a.Duration,
+					}))
+				}
+			}
+		}
+	}
+
+	// Forwarded voices (`datatype="3"` inside chat-history records).
+	for idx, m := range msgs {
+		recordDir := m.recordDir
+		if recordDir == "" {
+			recordDir = decode.ExtractRecordDir(m.packed)
+		}
+		month := messageMonth(m)
+		for _, a := range messageAttachments(m) {
+			if !a.Forwarded || a.Kind != decode.AttachmentVoice {
+				continue
+			}
+			prov := provenance{
+				Category:          "voice",
+				MessageIndex:      idx,
+				LocalID:           m.localID,
+				Timestamp:         m.Timestamp,
+				ForwardedSlot:     a.Slot,
+				ForwardedDataType: a.DataType,
+				MediaID:           a.ID,
+				OriginalName:      a.Title,
+				ExpectedSize:      a.DataSize,
+				Format:            a.Ext,
+				Duration:          a.Duration,
+			}
+			if !src.ok || src.cache == nil {
+				out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("local media cache directory not found"), prov))
+				continue
+			}
+			locs := src.cache.FindAllForwarded([]media.ForwardedRef{{
+				Kind:      media.ForwardedVoiceKind,
+				RecordDir: recordDir,
+				LocalID:   m.localID,
+				Month:     month,
+				Slot:      a.Slot,
+				DataFmt:   a.Ext,
+				DataSize:  a.DataSize,
+				FullMD5:   a.FullMD5,
+			}}, media.Original)
+			if len(locs) == 0 {
+				out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("not in the local cache"), prov))
+				continue
+			}
+			loc := locs[0]
+			if err := media.VerifyForwardedVideoFile(loc.Path, a.DataSize, a.FullMD5); err != nil {
+				if loc.FallbackScan && errors.Is(err, media.ErrVerificationMismatch) {
+					out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("not in the local cache"), prov))
+				} else {
+					out = append(out, outcomeFrom(0, MediaFailed, "", err, prov))
+				}
+				continue
+			}
+			rawVoice, err := os.ReadFile(loc.Path)
+			if err != nil {
+				out = append(out, outcomeFrom(0, MediaFailed, "", err, prov))
+				continue
+			}
+			p, ok := voice.Sniff(rawVoice)
+			if !ok {
+				out = append(out, outcomeFrom(0, MediaFailed, "", errors.New("forwarded voice file is empty"), prov))
+				continue
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, fmt.Errorf("cannot create voice dir: %w", err)
+			}
+			index := nextIndex
+			nextIndex++
+			slotTag := strings.ReplaceAll(a.Slot, "_", "-")
+			res, err := voice.Export(p, getDecoder(), func(ext string) string {
+				return filepath.Join(dir, fmt.Sprintf("%s_Voice_34_%04d_m%d_%s.%s", decode.SanitizeFilename(username), index, idx+1, slotTag, ext))
+			})
+			if err != nil {
+				out = append(out, outcomeFrom(index, MediaFailed, "", err, prov))
+				continue
+			}
+			if res.Outcome == voice.Native && !errors.Is(res.Reason, voice.ErrNoDecoder) {
+				logx.Warnf("Voice #%d WAV decode failed; preserving native voice: %v", index, res.Reason)
+			}
+			out = append(out, outcomeFrom(index, MediaWritten, res.Path, nil, prov))
 		}
 	}
 	return out, nil

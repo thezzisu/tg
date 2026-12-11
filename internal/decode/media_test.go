@@ -326,9 +326,9 @@ func TestExtractForwardedImages(t *testing.T) {
 
 	got := ExtractForwardedImages(19<<32|49, xml)
 	want := []ForwardedImage{
-		{ID: "11112222333344445555666677778888", Slot: "1_0", DataSize: 4096, ThumbSize: 512},
-		{ID: "2371d5af5952ac8a4804ef7192ec0e1d", Slot: "2", DataSize: 98257, ThumbSize: 4223},
-		{ID: "aaaabbbbccccddddeeeeffff22223333", Slot: "3", DataSize: 0, ThumbSize: 1024},
+		{ID: "11112222333344445555666677778888", FullMD5: "11112222333344445555666677778888", DataID: "nested0", Slot: "1_0", DataSize: 4096, ThumbSize: 512},
+		{ID: "2371d5af5952ac8a4804ef7192ec0e1d", FullMD5: "2371d5af5952ac8a4804ef7192ec0e1d", ThumbFullMD5: "99999999999999999999999999999999", DataID: "item2", Slot: "2", DataSize: 98257, ThumbSize: 4223},
+		{ID: "aaaabbbbccccddddeeeeffff22223333", ThumbFullMD5: "aaaabbbbccccddddeeeeffff22223333", DataID: "thumbonly", Slot: "3", DataSize: 0, ThumbSize: 1024},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -411,5 +411,66 @@ func TestExtractAndDecodeForwardedVideos(t *testing.T) {
 		if !strings.Contains(msg.Content, sub) {
 			t.Errorf("decoded content missing %q:\n%s", sub, msg.Content)
 		}
+	}
+}
+
+func TestUnifiedAttachmentIRMatrix(t *testing.T) {
+	const (
+		upperImgID     = "ABCDEF0123456789ABCDEF0123456789"
+		lowerImgID     = "abcdef0123456789abcdef0123456789"
+		upperStickerID = "FEDCBA9876543210FEDCBA9876543210"
+		lowerStickerID = "fedcba9876543210fedcba9876543210"
+		voiceMD5       = "0102030405060708090a0b0c0d0e0f10"
+	)
+
+	// 1. Forwarded record carrying uppercase image MD5, sticker (datatype 37), and voice (datatype 3),
+	// wrapped in a non-standard outer subtype (99<<32 | 49) to verify subtype-agnostic extraction.
+	fwdXML := `<msg><appmsg><title>Full Matrix</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Full Matrix</title><datalist count="3">` +
+		`<dataitem datatype="2" dataid="i0"><sourcename>A</sourcename><fullmd5>` + upperImgID + `</fullmd5><datasize>4096</datasize></dataitem>` +
+		`<dataitem datatype="37" dataid="st0"><sourcename>B</sourcename><fullmd5>` + upperStickerID + `</fullmd5><aeskey>00112233445566778899aabbccddeeff</aeskey><datasize>2048</datasize></dataitem>` +
+		`<dataitem datatype="3" dataid="vc0"><sourcename>C</sourcename><fullmd5>` + voiceMD5 + `</fullmd5><duration>4200</duration><datasize>1024</datasize><datafmt>silk</datafmt></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+
+	localType := int64(99)<<32 | 49
+	atts := ExtractAttachments(Raw{LocalType: localType, Body: fwdXML})
+	if len(atts) != 3 {
+		t.Fatalf("ExtractAttachments count = %d, want 3: %+v", len(atts), atts)
+	}
+	if atts[0].Kind != AttachmentImage || atts[0].ID != lowerImgID {
+		t.Errorf("image attachment = %+v, want normalized lowercase id %s", atts[0], lowerImgID)
+	}
+	if atts[1].Kind != AttachmentSticker || atts[1].ID != lowerStickerID || atts[1].Sticker.AESKey != "00112233445566778899aabbccddeeff" {
+		t.Errorf("sticker attachment = %+v", atts[1])
+	}
+	if atts[2].Kind != AttachmentVoice || atts[2].Duration != 4 || atts[2].FullMD5 != voiceMD5 {
+		t.Errorf("voice attachment = %+v, want 4s duration and md5 %s", atts[2], voiceMD5)
+	}
+
+	for _, kind := range []string{"image", "sticker", "voice"} {
+		if !HasMediaType(localType, fwdXML, kind) {
+			t.Errorf("HasMediaType(%q) = false, want true", kind)
+		}
+	}
+
+	decoded := decode(localType, fwdXML, "", nil)
+	for _, wantSub := range []string{
+		"[img:" + lowerImgID + "]",
+		"[sticker:" + lowerStickerID + "]",
+		"[voice 4s " + voiceMD5 + "]",
+	} {
+		if !strings.Contains(decoded.Content, wantSub) {
+			t.Errorf("decoded forwarded record missing %q:\n%s", wantSub, decoded.Content)
+		}
+	}
+
+	// 2. Top-level rows with non-zero high-32-bit flags still classify and normalize IDs identically.
+	hiImgType := int64(7)<<32 | 3
+	imgXML := `<msg><img aeskey="` + upperImgID + `" rawlength="8192"/></msg>`
+	if !HasMediaType(hiImgType, imgXML, "image") {
+		t.Errorf("HasMediaType on high-32-bit image = false")
+	}
+	topDecoded := decode(hiImgType, imgXML, "", nil)
+	if topDecoded.Content != "[img:"+lowerImgID+"]" {
+		t.Errorf("top-level uppercase image decoded to %q, want [img:%s]", topDecoded.Content, lowerImgID)
 	}
 }

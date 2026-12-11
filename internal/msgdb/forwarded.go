@@ -29,11 +29,21 @@ type ForwardedVideoRecord struct {
 	Video      decode.ForwardedVideo
 }
 
-// ForwardedMedia holds all embedded images and videos extracted from a
-// session's forwarded chat-history records.
+// ForwardedStickerRecord pairs one top-level or embedded sticker with the
+// outer message metadata needed to locate and decrypt its cached copy.
+type ForwardedStickerRecord struct {
+	CreateTime int64
+	LocalID    int64
+	RecordDir  string
+	Sticker    decode.ForwardedSticker
+}
+
+// ForwardedMedia holds all embedded images, videos, and stickers extracted
+// from a session's messages for `tg media` lookup.
 type ForwardedMedia struct {
-	Images []ForwardedImageRecord
-	Videos []ForwardedVideoRecord
+	Images   []ForwardedImageRecord
+	Videos   []ForwardedVideoRecord
+	Stickers []ForwardedStickerRecord
 }
 
 // ReadForwardedImages scans a session's forwarded chat-history rows (newest
@@ -47,14 +57,15 @@ func ReadForwardedImages(st *store.Store, username string, jobs int) ([]Forwarde
 	return m.Images, nil
 }
 
-// ReadForwardedMedia scans a session's forwarded chat-history rows (newest
-// first) and extracts every embedded image and video item together with its Rec
-// attachment directory name.
+// ReadForwardedMedia scans a session's forwarded chat-history and sticker rows
+// (newest first) via decode.ExtractAttachments, extracting every embedded
+// image, video, and sticker item together with its Rec attachment directory.
 func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMedia, error) {
 	rows, err := ReadSession(st, username, jobs, SessionOptions{
 		ScanOptions: ScanOptions{
-			BodyLike: []string{"<recorditem"},
-			Order:    Newest,
+			BodyLike:    []string{"<recorditem", "<emoji"},
+			BodyLikeAny: true,
+			Order:       Newest,
 		},
 	})
 	if err != nil {
@@ -62,32 +73,49 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 	}
 
 	type pendingRow struct {
-		createTime int64
-		localID    int64
-		hasLocalID bool
-		recordDir  string
-		images     []decode.ForwardedImage
-		videos     []decode.ForwardedVideo
+		createTime  int64
+		localID     int64
+		hasLocalID  bool
+		recordDir   string
+		attachments []decode.Attachment
 	}
 	var pending []pendingRow
 	var missingLocalIDs []int64
 	for _, row := range rows.Rows {
-		images := decode.ExtractForwardedImages(row.LocalType, row.Body)
-		videos := decode.ExtractForwardedVideos(row.LocalType, row.Body)
-		if len(images) == 0 && len(videos) == 0 {
+		atts := decode.ExtractAttachments(decode.Raw{
+			LocalType: row.LocalType,
+			Body:      row.Body,
+			Packed:    row.Packed,
+		})
+		if len(atts) == 0 {
 			continue
 		}
-		dir := decode.ExtractRecordDir(row.Packed)
-		if dir == "" && row.HasLocalID && row.LocalID > 0 {
-			missingLocalIDs = append(missingLocalIDs, row.LocalID)
+		hasForwarded := false
+		keep := false
+		for _, a := range atts {
+			if a.Forwarded && (a.Kind == decode.AttachmentImage || a.Kind == decode.AttachmentVideo || a.Kind == decode.AttachmentSticker) {
+				hasForwarded = true
+				keep = true
+			} else if !a.Forwarded && a.Kind == decode.AttachmentSticker && a.FullMD5 != "" {
+				keep = true
+			}
+		}
+		if !keep {
+			continue
+		}
+		var dir string
+		if hasForwarded {
+			dir = decode.ExtractRecordDir(row.Packed)
+			if dir == "" && row.HasLocalID && row.LocalID > 0 {
+				missingLocalIDs = append(missingLocalIDs, row.LocalID)
+			}
 		}
 		pending = append(pending, pendingRow{
-			createTime: row.CreateTime,
-			localID:    row.LocalID,
-			hasLocalID: row.HasLocalID,
-			recordDir:  dir,
-			images:     images,
-			videos:     videos,
+			createTime:  row.CreateTime,
+			localID:     row.LocalID,
+			hasLocalID:  row.HasLocalID,
+			recordDir:   dir,
+			attachments: atts,
 		})
 	}
 	if len(pending) == 0 {
@@ -109,21 +137,60 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 		if p.hasLocalID {
 			lid = p.localID
 		}
-		for _, img := range p.images {
-			out.Images = append(out.Images, ForwardedImageRecord{
-				CreateTime: p.createTime,
-				LocalID:    lid,
-				RecordDir:  dir,
-				Image:      img,
-			})
-		}
-		for _, vid := range p.videos {
-			out.Videos = append(out.Videos, ForwardedVideoRecord{
-				CreateTime: p.createTime,
-				LocalID:    lid,
-				RecordDir:  dir,
-				Video:      vid,
-			})
+		for _, a := range p.attachments {
+			switch {
+			case a.Forwarded && a.Kind == decode.AttachmentImage && a.ID != "":
+				out.Images = append(out.Images, ForwardedImageRecord{
+					CreateTime: p.createTime,
+					LocalID:    lid,
+					RecordDir:  dir,
+					Image: decode.ForwardedImage{
+						ID:           a.ID,
+						FullMD5:      a.FullMD5,
+						ThumbFullMD5: a.ThumbFullMD5,
+						DataID:       a.DataID,
+						Slot:         a.Slot,
+						DataSize:     a.DataSize,
+						ThumbSize:    a.ThumbSize,
+					},
+				})
+			case a.Forwarded && a.Kind == decode.AttachmentVideo:
+				out.Videos = append(out.Videos, ForwardedVideoRecord{
+					CreateTime: p.createTime,
+					LocalID:    lid,
+					RecordDir:  dir,
+					Video: decode.ForwardedVideo{
+						DataType:     a.DataType,
+						Slot:         a.Slot,
+						FullMD5:      a.FullMD5,
+						ThumbFullMD5: a.ThumbFullMD5,
+						DataID:       a.DataID,
+						DataSize:     a.DataSize,
+						ThumbSize:    a.ThumbSize,
+						DataFmt:      a.Ext,
+						Duration:     a.Duration,
+						Title:        a.Title,
+					},
+				})
+			case a.Kind == decode.AttachmentSticker && (a.FullMD5 != "" || a.ID != ""):
+				out.Stickers = append(out.Stickers, ForwardedStickerRecord{
+					CreateTime: p.createTime,
+					LocalID:    lid,
+					RecordDir:  dir,
+					Sticker: decode.ForwardedSticker{
+						Slot:         a.Slot,
+						ID:           a.ID,
+						MD5:          a.FullMD5,
+						ThumbFullMD5: a.ThumbFullMD5,
+						DataID:       a.DataID,
+						AESKey:       a.Sticker.AESKey,
+						DataSize:     a.DataSize,
+						ThumbSize:    a.ThumbSize,
+						DataFmt:      a.Ext,
+						Title:        a.Title,
+					},
+				})
+			}
 		}
 	}
 	return out, nil

@@ -81,7 +81,7 @@ Inspect a group's current member roster from `contact.db`.
 
 ### `tg media SESSION ID...`
 
-Decrypt specific cached images, video covers, or forwarded videos (`32` lowercase hex chars, `cover:<id>`, `[img:<id>]`, or `[video ... <id>]`).
+Decrypt specific cached images, stickers, video covers, or videos (`32` lowercase hex chars, `cover:<id>`, `[img:<id>]`, `[sticker:<id>]`, or `[video ... <id>]`).
 
 - `--output <dir>`: target directory (default `$TMPDIR/tg-media`, mode `0700`, files `0600`).
 

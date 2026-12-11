@@ -33,14 +33,14 @@ tg query --raw-contains "<appmsg" --fields time,session,type,raw_body --limit 10
 
 ## Viewing Media (`tg media`)
 
-Transcripts render images as `[img:<32-hex-id>]`, top-level videos as `[video WxH <32-hex-id>]`, and forwarded videos as `[video MmSSs <fullmd5> cover:<thumbfullmd5>]`.
+Transcripts render images as `[img:<32-hex-id>]`, stickers as `[sticker:<32-hex-id>]`, top-level videos as `[video WxH <32-hex-id>]`, and forwarded videos as `[video MmSSs <fullmd5> cover:<thumbfullmd5>]`.
 
 ```bash
 tg media "Alice" e7c6bdd4fe5f994cd379e443ebc402b6
 tg media "Product Team" "[img:e7c6bdd4fe5f994cd379e443ebc402b6]" --json
 ```
 
-- Prefers `original` (`_h.dat`), then `standard` (`.dat`), then `thumbnail` (`_t.dat`), plus cached video covers and forwarded `Rec` MP4 videos/covers.
+- Prefers `original` (`_h.dat`), then `standard` (`.dat`), then `thumbnail` (`_t.dat`), plus cached stickers, video covers, and MP4 videos.
 - Decrypts V2 `.dat` encryption using keys derived from `kvcomm` statistics and converts `wxgf` HEVC pictures to JPEG in pure Go.
 - Writes decrypted files only to `$TMPDIR/tg-media` (or `--output DIR`) with private permissions (`0700` directory, `0600` files).
 

@@ -777,21 +777,22 @@ func mediaClause(has []Media) string {
 }
 
 func legacyMediaClause(m Media) string {
-	const forwarded = "((local_type & 4294967295) = 49 AND ((local_type >> 32) = 19 OR (local_type >> 32) = 0))"
 	body := msgdb.BodyCol
+	compressed := "(" + msgdb.MarkerCol + " = 4)"
+	embeddedXML := "(" + compressed + " OR " + body + " LIKE '%<recorditem%')"
 	switch m {
 	case Voice:
-		return "((local_type & 4294967295) = 34 OR " + forwarded + ")"
+		return "((local_type & 4294967295) = 34 OR " + body + " LIKE '%<voicemsg%' OR " + embeddedXML + ")"
 	case Image:
-		return "((local_type & 4294967295) = 3 OR " + forwarded + ")"
+		return "((local_type & 4294967295) = 3 OR " + body + " LIKE '%<img%' OR " + embeddedXML + ")"
 	case Sticker:
-		return "((local_type & 4294967295) = 47 OR " + forwarded + ")"
+		return "((local_type & 4294967295) = 47 OR " + body + " LIKE '%<emoji%' OR " + embeddedXML + ")"
 	case Video:
 		return "((local_type & 4294967295) = 43 OR ((local_type & 4294967295) = 49 AND (local_type >> 32) = 51) OR " +
-			"((local_type & 4294967295) = 49 AND " + body + " LIKE '%<finderFeed>%') OR " + forwarded + ")"
+			body + " LIKE '%<videomsg%' OR " + body + " LIKE '%<finderFeed>%' OR " + embeddedXML + ")"
 	case File:
 		return "((local_type & 4294967295) = 62 OR (local_type & 4294967295) = 49 OR " +
-			body + " LIKE '%<type>6</type>%' OR " + body + " LIKE '%<type>62</type>%')"
+			body + " LIKE '%<type>6</type>%' OR " + body + " LIKE '%<type>62</type>%' OR " + embeddedXML + ")"
 	}
 	panic("unknown media type")
 }

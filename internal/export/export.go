@@ -54,10 +54,11 @@ type message struct {
 	TypeName  string `json:"type_name"`
 	Content   string `json:"content"`
 
-	localID   int64
-	rawBody   string
-	packed    []byte
-	recordDir string
+	localID     int64
+	rawBody     string
+	packed      []byte
+	recordDir   string
+	attachments []decode.Attachment
 }
 
 // Run exports one chat. It fails without creating OutputDir when the chat
@@ -134,7 +135,7 @@ func Run(st *store.Store, o Options) (Report, error) {
 	}
 
 	r.Media = exportMedia(o.Env, src, plan, mediaDir, ref.Username, o.Jobs)
-	voices, err := exportVoices(o.Env, st, ref.Username, mediaDir, len(plan.jobs)+1, msgs)
+	voices, err := exportVoices(o.Env, st, src, ref.Username, mediaDir, len(plan.jobs)+1, msgs)
 	if err != nil {
 		return Report{}, err
 	}
@@ -157,11 +158,20 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 		if row.HasLocalID {
 			localID = row.LocalID
 		}
+		atts := decode.ExtractAttachments(decode.Raw{
+			LocalType: row.LocalType,
+			Body:      row.Body,
+			Packed:    row.Packed,
+		})
+		hasForwarded := false
+		for _, a := range atts {
+			if a.Forwarded {
+				hasForwarded = true
+				break
+			}
+		}
 		recordDir := decode.ExtractRecordDir(row.Packed)
-		if recordDir == "" && localID > 0 &&
-			(len(decode.ExtractForwardedImages(row.LocalType, row.Body)) > 0 ||
-				len(decode.ExtractForwardedFiles(row.LocalType, row.Body)) > 0 ||
-				len(decode.ExtractForwardedVideos(row.LocalType, row.Body)) > 0) {
+		if recordDir == "" && localID > 0 && hasForwarded {
 			missingRecordLocalIDs = append(missingRecordLocalIDs, localID)
 		}
 		// The archive shows voice messages without their [voice:id] tag;
@@ -169,16 +179,17 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 		row.HasLocalID = false
 		m := chat.Decode(row, tgtime.Minutes(1))
 		msgs[i] = message{
-			Time:      tgtime.FormatLocal(row.CreateTime, chat.Loc),
-			Timestamp: row.CreateTime,
-			Sender:    m.Sender,
-			Type:      row.LocalType,
-			TypeName:  m.Type.Label(),
-			Content:   m.Content,
-			localID:   localID,
-			rawBody:   row.Body,
-			packed:    row.Packed,
-			recordDir: recordDir,
+			Time:        tgtime.FormatLocal(row.CreateTime, chat.Loc),
+			Timestamp:   row.CreateTime,
+			Sender:      m.Sender,
+			Type:        row.LocalType,
+			TypeName:    m.Type.Label(),
+			Content:     m.Content,
+			localID:     localID,
+			rawBody:     row.Body,
+			packed:      row.Packed,
+			recordDir:   recordDir,
+			attachments: atts,
 		}
 	}
 	if len(missingRecordLocalIDs) > 0 {

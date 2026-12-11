@@ -27,14 +27,14 @@ const (
 	Original
 )
 
-// CachedImage is one image, video cover, or forwarded video read from the cache.
+// CachedImage is one image, sticker, video cover, or video read from the cache.
 type CachedImage struct {
 	MIME string
 	// Ext matches MIME: jpg, png, gif, webp, or mp4.
 	Ext  string
 	Data []byte
 	// Variant names the copy used, e.g. "original", "standard", "thumbnail",
-	// "video cover", or "video".
+	// "video cover", "video", or "sticker".
 	Variant string
 }
 
@@ -45,25 +45,32 @@ type ForwardedKind int
 const (
 	// ForwardedImageKind locates an embedded image under Rec/<dir>/Img/<slot>[_h|_t].
 	ForwardedImageKind ForwardedKind = iota
+	// ForwardedImageThumbKind locates an embedded image thumbnail under Rec/<dir>/Img/<slot>_t.
+	ForwardedImageThumbKind
 	// ForwardedVideoKind locates an embedded video under Rec/<dir>/V/<slot>.mp4.
 	ForwardedVideoKind
 	// ForwardedVideoCoverKind locates an embedded video cover under Rec/<dir>/Img/<slot>_t.
 	ForwardedVideoCoverKind
+	// ForwardedVoiceKind locates an embedded voice payload under Rec/<dir>/{A,V,F}/<slot>*.
+	ForwardedVoiceKind
+	// ForwardedStickerKind locates an embedded sticker in the sticker cache or Rec/<dir>/Img/<slot>.
+	ForwardedStickerKind
 )
 
-// ForwardedRef locates one image, video, or video cover embedded inside a
-// forwarded chat-history message under `<month>/Rec/<RecordDir>/`.
+// ForwardedRef locates one image, sticker, video, or video cover embedded inside
+// a forwarded chat-history message (or top-level sticker metadata).
 type ForwardedRef struct {
-	Kind      ForwardedKind
-	RecordDir string
-	LocalID   int64
-	Month     string
-	Slot      string
-	DataFmt   string
-	DataSize  uint64
-	ThumbSize uint64
-	FullMD5   string
-	ThumbMD5  string
+	Kind       ForwardedKind
+	RecordDir  string
+	LocalID    int64
+	Month      string
+	Slot       string
+	DataFmt    string
+	DataSize   uint64
+	ThumbSize  uint64
+	FullMD5    string
+	ThumbMD5   string
+	StickerKey string
 }
 
 // IsMediaID reports whether id is a cache id: 32 lowercase hex characters.
@@ -80,13 +87,21 @@ func IsMediaID(id string) bool {
 	return true
 }
 
-// ParseMediaID accepts a bare id, `cover:<id>`, `[img:<id>]`, or
-// `[video ... <id>]`, which people and models often copy as is.
+// ParseMediaID accepts a bare id, `cover:<id>`, `[img:<id>]`, `[sticker:<id>]`,
+// or `[video ... <id>]`, which people and models often copy as is.
 func ParseMediaID(raw string) (string, error) {
 	id := strings.TrimSpace(raw)
-	for strings.HasPrefix(id, "[img:") {
-		id = id[len("[img:"):]
+	for {
+		switch {
+		case strings.HasPrefix(id, "[img:"):
+			id = id[len("[img:"):]
+		case strings.HasPrefix(id, "[sticker:"):
+			id = id[len("[sticker:"):]
+		default:
+			goto unwrapped
+		}
 	}
+unwrapped:
 	if strings.HasPrefix(id, "[video") {
 		inner := strings.TrimRight(strings.TrimPrefix(id, "[video"), "]")
 		for _, tok := range strings.Fields(strings.TrimPrefix(inner, ":")) {
@@ -99,7 +114,7 @@ func ParseMediaID(raw string) (string, error) {
 	id = strings.TrimPrefix(id, "cover:")
 	id = strings.TrimRight(id, "]")
 	if !IsMediaID(id) {
-		return "", fmt.Errorf("'%s' is not a media id; pass the 32-character id from [img:<id>] or [video ... <id>]", raw)
+		return "", fmt.Errorf("'%s' is not a media id; pass the 32-character id from [img:<id>], [sticker:<id>], or [video ... <id>]", raw)
 	}
 	return id, nil
 }
@@ -226,6 +241,8 @@ type Location struct {
 	Path         string
 	Variant      string
 	IsVideo      bool
+	IsSticker    bool
+	StickerKey   string
 	WantSize     uint64
 	WantMD5      string
 	FallbackScan bool
@@ -262,7 +279,7 @@ func (c *Cache) FindAll(id string, size Size) ([]Location, error) {
 		}
 		for _, d := range dirs {
 			if p := filepath.Join(d, cand.name); isFile(p) {
-				add(Location{Path: p, Variant: cand.variant})
+				add(Location{Path: p, Variant: cand.variant, IsVideo: cand.rawVideo})
 			}
 		}
 	}
@@ -274,6 +291,21 @@ func (c *Cache) FindAll(id string, size Size) ([]Location, error) {
 		for _, loc := range fwd {
 			add(loc)
 		}
+	}
+	if p, ok := FindCachedSticker(c.base, id); ok {
+		var aesKey string
+		if c.forwardedLoader != nil {
+			c.forwardedOnce.Do(func() {
+				c.forwardedRefs, c.forwardedErr = c.forwardedLoader()
+			})
+			for _, ref := range c.forwardedRefs[id] {
+				if ref.StickerKey != "" {
+					aesKey = ref.StickerKey
+					break
+				}
+			}
+		}
+		add(Location{Path: p, Variant: "sticker", IsSticker: true, StickerKey: aesKey})
 	}
 	if len(out) == 0 {
 		return nil, ErrNotCached
@@ -307,18 +339,37 @@ func (c *Cache) FindAllForwarded(refs []ForwardedRef, size Size) []Location {
 
 	var imageRefs []ForwardedRef
 	for _, ref := range refs {
-		if !isValidForwardedSlot(ref.Slot) {
-			continue
-		}
 		switch ref.Kind {
 		case ForwardedImageKind:
-			imageRefs = append(imageRefs, ref)
+			if isValidForwardedSlot(ref.Slot) {
+				imageRefs = append(imageRefs, ref)
+			}
+		case ForwardedImageThumbKind:
+			if isValidForwardedSlot(ref.Slot) {
+				for _, loc := range c.findForwardedImageThumbLocations(ref) {
+					add(loc)
+				}
+			}
 		case ForwardedVideoKind:
-			for _, loc := range c.findForwardedVideoLocations(ref) {
-				add(loc)
+			if isValidForwardedSlot(ref.Slot) {
+				for _, loc := range c.findForwardedVideoLocations(ref) {
+					add(loc)
+				}
 			}
 		case ForwardedVideoCoverKind:
-			for _, loc := range c.findForwardedVideoCoverLocations(ref) {
+			if isValidForwardedSlot(ref.Slot) {
+				for _, loc := range c.findForwardedVideoCoverLocations(ref) {
+					add(loc)
+				}
+			}
+		case ForwardedVoiceKind:
+			if isValidForwardedSlot(ref.Slot) {
+				for _, loc := range c.findForwardedVoiceLocations(ref) {
+					add(loc)
+				}
+			}
+		case ForwardedStickerKind:
+			for _, loc := range c.findForwardedStickerLocations(ref) {
 				add(loc)
 			}
 		}
@@ -665,6 +716,140 @@ func (c *Cache) findForwardedVideoLocations(ref ForwardedRef) []Location {
 }
 
 func (c *Cache) findForwardedVideoCoverLocations(ref ForwardedRef) []Location {
+	return c.findForwardedThumbSlotLocations(ref, "video cover")
+}
+
+func (c *Cache) findForwardedImageThumbLocations(ref ForwardedRef) []Location {
+	return c.findForwardedThumbSlotLocations(ref, "thumbnail")
+}
+
+func (c *Cache) findForwardedStickerLocations(ref ForwardedRef) []Location {
+	var out []Location
+	if IsMediaID(ref.FullMD5) {
+		if p, ok := FindCachedSticker(c.base, ref.FullMD5); ok {
+			out = append(out, Location{
+				Path:       p,
+				Variant:    "sticker",
+				IsSticker:  true,
+				StickerKey: ref.StickerKey,
+			})
+		}
+	}
+	if isValidForwardedSlot(ref.Slot) {
+		for _, tier := range forwardedTiers(Original) {
+			for _, loc := range c.findForwardedInTierAll(ref, tier) {
+				loc.Variant = "sticker"
+				out = append(out, loc)
+			}
+		}
+	}
+	return out
+}
+
+func voiceSlotCandidates(recDir, slot, dataFmt string) []string {
+	var out []string
+	add := func(p string) {
+		if isFile(p) {
+			out = append(out, p)
+		}
+	}
+	exts := []string{"", ".silk", ".amr", ".aud"}
+	if ext := safeVideoExt(dataFmt); dataFmt != "" && ext != "" {
+		exts = append([]string{"." + ext}, exts...)
+	}
+	for _, sub := range []string{"A", "Voice", "V", "F"} {
+		dir := filepath.Join(recDir, sub)
+		if !isDir(dir) {
+			continue
+		}
+		for _, ext := range exts {
+			add(filepath.Join(dir, slot+ext))
+		}
+		if slotDir := filepath.Join(dir, slot); isDir(slotDir) {
+			walkRegularFiles(slotDir, false, add)
+		}
+	}
+	return out
+}
+
+func (c *Cache) findForwardedVoiceLocations(ref ForwardedRef) []Location {
+	months := c.orderedAttachMonths(ref.Month)
+	if len(months) == 0 {
+		return nil
+	}
+	var out []Location
+	if dir := safeRecordDir(ref.RecordDir); dir != "" {
+		for _, m := range months {
+			for _, p := range voiceSlotCandidates(filepath.Join(m, "Rec", dir), ref.Slot, ref.DataFmt) {
+				out = append(out, Location{
+					Path:     p,
+					Variant:  "voice",
+					WantSize: ref.DataSize,
+					WantMD5:  ref.FullMD5,
+				})
+			}
+		}
+		return out
+	}
+
+	if ref.LocalID > 0 {
+		prefix := strconv.FormatInt(ref.LocalID, 10) + "_"
+		for _, m := range months {
+			recRoot := filepath.Join(m, "Rec")
+			entries, err := os.ReadDir(recRoot)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+					continue
+				}
+				for _, p := range voiceSlotCandidates(filepath.Join(recRoot, e.Name()), ref.Slot, ref.DataFmt) {
+					out = append(out, Location{
+						Path:     p,
+						Variant:  "voice",
+						WantSize: ref.DataSize,
+						WantMD5:  ref.FullMD5,
+					})
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	if ref.DataSize == 0 && !IsMediaID(ref.FullMD5) {
+		return nil
+	}
+	for _, m := range months {
+		recRoot := filepath.Join(m, "Rec")
+		entries, err := os.ReadDir(recRoot)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			for _, p := range voiceSlotCandidates(filepath.Join(recRoot, e.Name()), ref.Slot, ref.DataFmt) {
+				if VerifyForwardedVideoFile(p, ref.DataSize, ref.FullMD5) != nil {
+					continue
+				}
+				out = append(out, Location{
+					Path:         p,
+					Variant:      "voice",
+					WantSize:     ref.DataSize,
+					WantMD5:      ref.FullMD5,
+					FallbackScan: true,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (c *Cache) findForwardedThumbSlotLocations(ref ForwardedRef, variant string) []Location {
 	months := c.orderedAttachMonths(ref.Month)
 	if len(months) == 0 {
 		return nil
@@ -678,7 +863,7 @@ func (c *Cache) findForwardedVideoCoverLocations(ref ForwardedRef) []Location {
 				if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
 					out = append(out, Location{
 						Path:     p,
-						Variant:  "video cover",
+						Variant:  variant,
 						WantSize: ref.ThumbSize,
 						WantMD5:  ref.ThumbMD5,
 					})
@@ -705,7 +890,7 @@ func (c *Cache) findForwardedVideoCoverLocations(ref ForwardedRef) []Location {
 					if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
 						out = append(out, Location{
 							Path:     p,
-							Variant:  "video cover",
+							Variant:  variant,
 							WantSize: ref.ThumbSize,
 							WantMD5:  ref.ThumbMD5,
 						})
@@ -744,7 +929,7 @@ func (c *Cache) findForwardedVideoCoverLocations(ref ForwardedRef) []Location {
 				}
 				out = append(out, Location{
 					Path:         p,
-					Variant:      "video cover",
+					Variant:      variant,
 					WantSize:     ref.ThumbSize,
 					WantMD5:      ref.ThumbMD5,
 					FallbackScan: true,
@@ -819,6 +1004,36 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 		return CachedImage{MIME: "video/" + ext, Ext: ext, Data: data, Variant: loc.Variant}, nil
 	}
 
+	if loc.IsSticker {
+		data, err := os.ReadFile(loc.Path)
+		if err != nil {
+			return CachedImage{}, fmt.Errorf("cannot read cached sticker: %w", err)
+		}
+		ext := DetectExt(data)
+		if ext == "bin" && loc.StickerKey != "" {
+			if plain, ok := DecryptStickerCBC(data, loc.StickerKey); ok {
+				if pExt := DetectExt(plain); pExt != "bin" {
+					data, ext = plain, pExt
+				}
+			}
+		}
+		if ext == "wxgf" {
+			ffmpeg, err := FFmpegPath(c.env)
+			if err != nil {
+				return CachedImage{}, err
+			}
+			if data, err = WXGFToJPEG(ffmpeg, data); err != nil {
+				return CachedImage{}, err
+			}
+			ext = "jpg"
+		}
+		mime, ok := imageMIME(ext)
+		if !ok {
+			return CachedImage{}, fmt.Errorf("cached sticker could not be decoded: %s", ext)
+		}
+		return CachedImage{MIME: mime, Ext: ext, Data: data, Variant: loc.Variant}, nil
+	}
+
 	data, err := os.ReadFile(loc.Path)
 	if err != nil {
 		return CachedImage{}, fmt.Errorf("cannot read cached file: %w", err)
@@ -875,14 +1090,15 @@ func (c *Cache) mediaKeys(samples []string) (Keys, error) {
 }
 
 type candidate struct {
-	name    string
-	variant string
-	video   bool
+	name     string
+	variant  string
+	video    bool
+	rawVideo bool
 }
 
 // candidates lists the file names to try, in order: image copies
-// (`<id>.dat`, `<id>_t.dat`, `<id>_h.dat`) then video covers
-// (`<id>_thumb.jpg`, `<id>.jpg`), each ordered by size preference.
+// (`<id>.dat`, `<id>_t.dat`, `<id>_h.dat`) then video covers and videos
+// (`<id>_thumb.jpg`, `<id>.jpg`, `<id>.mp4`), each ordered by size preference.
 func candidates(id string, size Size) []candidate {
 	type v struct{ suffix, variant string }
 	images := []v{{"", "standard"}, {"_t", "thumbnail"}, {"_h", "original"}}
@@ -893,11 +1109,12 @@ func candidates(id string, size Size) []candidate {
 	}
 	var out []candidate
 	for _, i := range images {
-		out = append(out, candidate{id + i.suffix + ".dat", i.variant, false})
+		out = append(out, candidate{name: id + i.suffix + ".dat", variant: i.variant})
 	}
 	for _, i := range videos {
-		out = append(out, candidate{id + i.suffix, i.variant, true})
+		out = append(out, candidate{name: id + i.suffix, variant: i.variant, video: true})
 	}
+	out = append(out, candidate{name: id + ".mp4", variant: "video", video: true, rawVideo: true})
 	return out
 }
 

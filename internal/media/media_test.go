@@ -325,8 +325,8 @@ func TestCandidateOrder(t *testing.T) {
 		}
 		return out
 	}
-	preview := []string{".dat=standard", "_t.dat=thumbnail", "_h.dat=original", "_thumb.jpg=video cover", ".jpg=large video cover"}
-	original := []string{"_h.dat=original", ".dat=standard", "_t.dat=thumbnail", ".jpg=large video cover", "_thumb.jpg=video cover"}
+	preview := []string{".dat=standard", "_t.dat=thumbnail", "_h.dat=original", "_thumb.jpg=video cover", ".jpg=large video cover", ".mp4=video"}
+	original := []string{"_h.dat=original", ".dat=standard", "_t.dat=thumbnail", ".jpg=large video cover", "_thumb.jpg=video cover", ".mp4=video"}
 	if got := describe(candidates(id, Preview)); !slices.Equal(got, preview) {
 		t.Errorf("preview = %v", got)
 	}
@@ -345,10 +345,12 @@ func TestSelectMonths(t *testing.T) {
 	}
 }
 
-func TestIndexRanking(t *testing.T) {
+func TestIndexRankingAndSessionIsolation(t *testing.T) {
 	base := t.TempDir()
-	img := filepath.Join(base, "msg/attach/account/2026-04/Img")
+	img := filepath.Join(base, "msg/attach", md5Hex("session"), "2026-04/Img")
+	otherChatImg := filepath.Join(base, "msg/attach", md5Hex("other"), "2026-04/Img")
 	os.MkdirAll(img, 0o755)
+	os.MkdirAll(otherChatImg, 0o755)
 	files := map[string]string{
 		"abc_thumb.dat":       "larger thumb",
 		"abc.dat":             "full-size",
@@ -358,10 +360,12 @@ func TestIndexRanking(t *testing.T) {
 		"y%_needle.dat":       "full",
 		"big_a.dat":           "aa",
 		"big_b.dat":           "bbbb",
+		"d2_collision.dat":    "short prefix collision",
 	}
 	for name, body := range files {
 		writeSample(t, img, name, []byte(body))
 	}
+	writeSample(t, otherChatImg, "leaked_from_other_chat.dat", []byte("other"))
 	idx := LoadIndex(base, "session", []Category{Image}, 2)
 	cases := map[string]string{
 		"abc":      "abc.dat",         // exact stem beats the larger thumbnail
@@ -376,6 +380,12 @@ func TestIndexRanking(t *testing.T) {
 		if !ok || got != filepath.Join(img, want) {
 			t.Errorf("Find(%q) = %q, %v; want %s", id, got, ok, want)
 		}
+	}
+	if _, ok := idx.Find(Image, "leaked_from_other_chat"); ok {
+		t.Error("session index leaked an image from another chat's msg/attach folder")
+	}
+	if _, ok := idx.Find(Image, "d2"); ok {
+		t.Error("short 2-char identifier matched unrelated prefix/substring file")
 	}
 	if _, ok := idx.Find(Image, "missing"); ok {
 		t.Error("found a missing id")

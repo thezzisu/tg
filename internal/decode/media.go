@@ -68,7 +68,9 @@ type ImageInfo struct {
 }
 
 // Identifier is the trimmed AES key, else the thumbnail URL; "" when none.
-func (i ImageInfo) Identifier() string { return firstNonBlank(i.AESKey, i.CDNThumbURL) }
+func (i ImageInfo) Identifier() string {
+	return NormalizeMediaID(firstNonBlank(i.AESKey, i.CDNThumbURL))
+}
 
 // Display is the image tag.
 func (i ImageInfo) Display() string { return ImageTag(i.Identifier()) }
@@ -191,6 +193,7 @@ func (s StickerInfo) Display() string {
 func ParseStickerInfo(xml string) StickerInfo {
 	var info StickerInfo
 	info.MD5, _ = ExtractXMLAttr(xml, "md5")
+	info.MD5 = NormalizeMediaID(info.MD5)
 	info.AESKey, _ = ExtractXMLAttr(xml, "aeskey")
 	info.ProductID, _ = ExtractXMLAttr(xml, "productid")
 	info.URL, _ = ExtractXMLAttr(xml, "url")
@@ -198,6 +201,7 @@ func ParseStickerInfo(xml string) StickerInfo {
 	info.EncryptURL, _ = ExtractXMLAttr(xml, "encrypturl")
 	info.ExternURL, _ = ExtractXMLAttr(xml, "externurl")
 	info.ExternMD5, _ = ExtractXMLAttr(xml, "externmd5")
+	info.ExternMD5 = NormalizeMediaID(info.ExternMD5)
 	info.ThumbURL, _ = ExtractXMLAttr(xml, "thumburl")
 	info.PackName, _ = ExtractXMLTag(xml, "packname")
 	info.PackURL, _ = ExtractXMLAttr(xml, "packurl")
@@ -409,29 +413,12 @@ func AppMessageSubtype(localType int64) (int64, bool) {
 	return int64(sub), sub != 0
 }
 
-// MediaType classifies a message's media for export and query: "image",
-// "voice", "video", "sticker" or "file"; "" when it has none.
+// MediaType classifies a top-level message's media for export and query:
+// "image", "voice", "video", "sticker" or "file"; "" when it has none.
 func MediaType(localType int64, rawBody string) string {
-	if IsPatAppMessage(rawBody) {
-		return ""
-	}
-	switch LocalTypeLow32(localType) {
-	case 3:
-		return "image"
-	case 34:
-		return "voice"
-	case 43:
-		return "video"
-	case 47:
-		return "sticker"
-	case 62:
-		return "file"
-	case 49:
-		if IsShortVideoAppMessage(rawBody) {
-			return "video"
-		}
-		if isFileAppMessage(localType, rawBody) {
-			return "file"
+	for _, a := range ExtractAttachments(Raw{LocalType: localType, Body: rawBody}) {
+		if !a.Forwarded {
+			return a.Kind.MediaQueryType()
 		}
 	}
 	return ""
@@ -455,10 +442,12 @@ func HasMediaType(localType int64, rawBody, want string) bool {
 	if want == "" {
 		return false
 	}
-	if MediaType(localType, rawBody) == want {
-		return true
+	for _, a := range ExtractAttachments(Raw{LocalType: localType, Body: rawBody}) {
+		if a.Kind.MediaQueryType() == want {
+			return true
+		}
 	}
-	return forwardedRecordHasMedia(localType, rawBody, want)
+	return false
 }
 
 // FileAttachment holds metadata extracted from a top-level file message
@@ -475,33 +464,21 @@ type FileAttachment struct {
 // message; ok is false when the message is not a file attachment or names no
 // file.
 func ParseFileAttachment(localType int64, rawBody string, packed []byte) (FileAttachment, bool) {
-	if MediaType(localType, rawBody) != "file" {
-		return FileAttachment{}, false
-	}
-	var out FileAttachment
-	if len(packed) > 0 {
-		if v2, ok := ParsePackedV2(packed); ok && v2.File != nil {
-			out.StoredName = v2.File.Identifier()
+	for _, a := range ExtractAttachments(Raw{LocalType: localType, Body: rawBody, Packed: packed}) {
+		if !a.Forwarded && a.Kind == AttachmentFile {
+			if a.StoredName == "" && a.Title == "" && a.FullMD5 == "" {
+				return FileAttachment{}, false
+			}
+			return FileAttachment{
+				StoredName: a.StoredName,
+				Title:      a.Title,
+				Ext:        a.Ext,
+				MD5:        a.FullMD5,
+				TotalLen:   a.DataSize,
+			}, true
 		}
 	}
-	_, clean := ParseSenderPrefix(rawBody)
-	if info, ok := ParseFileInfo(clean); ok {
-		out.Title = trimSpace(StripCDATA(info.Title))
-		out.Ext = strings.ToLower(strings.TrimLeft(trimSpace(StripCDATA(info.FileExt)), "."))
-		out.TotalLen = info.TotalLen
-		if md5Hex, ok := ExtractXMLTag(clean, "md5"); ok {
-			out.MD5 = strings.ToLower(trimSpace(StripCDATA(md5Hex)))
-		}
-	} else {
-		body := trimSpace(clean)
-		if body != "" && !strings.HasPrefix(body, "<") {
-			out.Title = trimSpace(body[strings.LastIndexByte(body, '/')+1:])
-		}
-	}
-	if out.StoredName == "" && out.Title == "" && out.MD5 == "" {
-		return FileAttachment{}, false
-	}
-	return out, true
+	return FileAttachment{}, false
 }
 
 // FormatFileSize renders a byte count as B, whole KB, or MB/GB with one

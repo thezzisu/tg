@@ -435,9 +435,9 @@ func mediaCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
 		Use:   "media SESSION ID...",
-		Short: "Save cached images or forwarded videos from one chat as viewable files and print their paths",
-		Long: "Save cached images, video covers, or forwarded videos from one chat as viewable files and print their paths\n\n" +
-			"SESSION: Session username (wxid_xxx) or display name to search\nID: Media ids from [img:<id>] or [video ... <id>]; the whole tag or cover:<id> is accepted too",
+		Short: "Save cached images, stickers, or videos from one chat as viewable files and print their paths",
+		Long: "Save cached images, stickers, video covers, or videos from one chat as viewable files and print their paths\n\n" +
+			"SESSION: Session username (wxid_xxx) or display name to search\nID: Media ids from [img:<id>], [sticker:<id>], or [video ... <id>]; the whole tag or cover:<id> is accepted too",
 		Args: cobra.MinimumNArgs(2),
 	}
 	src := addSource(cmd, e)

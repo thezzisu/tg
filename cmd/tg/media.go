@@ -56,15 +56,27 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 			return time.Unix(ts, 0).In(loc).Format("2006-01")
 		}
 		for _, rec := range fwd.Images {
+			month := formatMonth(rec.CreateTime)
 			refs[rec.Image.ID] = append(refs[rec.Image.ID], media.ForwardedRef{
 				Kind:      media.ForwardedImageKind,
 				RecordDir: rec.RecordDir,
 				LocalID:   rec.LocalID,
-				Month:     formatMonth(rec.CreateTime),
+				Month:     month,
 				Slot:      rec.Image.Slot,
 				DataSize:  rec.Image.DataSize,
 				ThumbSize: rec.Image.ThumbSize,
 			})
+			if media.IsMediaID(rec.Image.ThumbFullMD5) && rec.Image.ThumbFullMD5 != rec.Image.ID {
+				refs[rec.Image.ThumbFullMD5] = append(refs[rec.Image.ThumbFullMD5], media.ForwardedRef{
+					Kind:      media.ForwardedImageThumbKind,
+					RecordDir: rec.RecordDir,
+					LocalID:   rec.LocalID,
+					Month:     month,
+					Slot:      rec.Image.Slot,
+					ThumbSize: rec.Image.ThumbSize,
+					ThumbMD5:  rec.Image.ThumbFullMD5,
+				})
+			}
 		}
 		for _, rec := range fwd.Videos {
 			month := formatMonth(rec.CreateTime)
@@ -91,6 +103,24 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 					ThumbMD5:  rec.Video.ThumbFullMD5,
 				})
 			}
+		}
+		for _, rec := range fwd.Stickers {
+			month := formatMonth(rec.CreateTime)
+			key := rec.Sticker.MD5
+			if !media.IsMediaID(key) {
+				continue
+			}
+			refs[key] = append(refs[key], media.ForwardedRef{
+				Kind:       media.ForwardedStickerKind,
+				RecordDir:  rec.RecordDir,
+				LocalID:    rec.LocalID,
+				Month:      month,
+				Slot:       rec.Sticker.Slot,
+				DataSize:   rec.Sticker.DataSize,
+				ThumbSize:  rec.Sticker.ThumbSize,
+				FullMD5:    key,
+				StickerKey: rec.Sticker.AESKey,
+			})
 		}
 		return refs, nil
 	})

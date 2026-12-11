@@ -70,13 +70,13 @@ type dirSpec struct {
 }
 
 // LoadIndex scans the media directories of sessionID for categories: 3.x
-// `Message/MessageTemp/<session>/<category>`, 4.x `msg/attach/*/*/Img` for
-// images, `msg/file` and `msg/attach/<md5(session)>/**/F` for files,
+// `Message/MessageTemp/<session>/<category>`, 4.x `msg/attach/<md5(session)>/*/Img`
+// for images, `msg/file` and `msg/attach/<md5(session)>/**/F` for files,
 // `msg/video/*` for videos, and the Windows 4.x `FileStorage` trees. Missing
 // directories are skipped.
 func LoadIndex(base, sessionID string, categories []Category, jobs int) *Index {
 	jobs = par.Jobs(jobs, 8)
-	dirs := discoverMediaDirs(base, sessionID, categories, jobs)
+	dirs := discoverMediaDirs(base, sessionID, categories)
 	scanned := par.Map(dirs, jobs, func(d dirSpec) []*indexedFile {
 		var files []*indexedFile
 		scanFiles(d.path, &files)
@@ -145,12 +145,21 @@ func (c *categoryIndex) findAll(category Category, identifier string) []string {
 	if out := c.rankCandidates(c.exactMatches(lower, category != File), wantExt, requireExt); len(out) > 0 {
 		return out
 	}
-	if !requireExt {
-		if stem := pathStem(lower); stem != "" && stem != lower {
-			if out := c.rankCandidates(c.exactMatches(stem, category != File), "", false); len(out) > 0 {
-				return out
-			}
+	stem := pathStem(lower)
+	if !requireExt && stem != "" && stem != lower {
+		if out := c.rankCandidates(c.exactMatches(stem, category != File), "", false); len(out) > 0 {
+			return out
 		}
+	}
+	// Short identifiers (such as 1-3 character forwarded dataids like "0" or "d2")
+	// must match an exact name or stem; prefix/substring fallback would collide
+	// with unrelated hexadecimal cache filenames.
+	needleKey := stem
+	if needleKey == "" {
+		needleKey = lower
+	}
+	if len(needleKey) < 4 {
+		return nil
 	}
 	if out := c.rankCandidates(c.prefixMatches(lower), wantExt, requireExt); len(out) > 0 {
 		return out
@@ -252,7 +261,7 @@ func pathStem(p string) string {
 
 // discoverMediaDirs lists candidate directories. A candidate may be missing
 // or not a directory; scanning it then finds nothing.
-func discoverMediaDirs(base, sessionID string, categories []Category, jobs int) []dirSpec {
+func discoverMediaDirs(base, sessionID string, categories []Category) []dirSpec {
 	var dirs []dirSpec
 	for _, c := range categories {
 		if d := filepath.Join(base, "Message/MessageTemp", sessionID, string(c)); isDir(d) {
@@ -260,15 +269,16 @@ func discoverMediaDirs(base, sessionID string, categories []Category, jobs int) 
 		}
 	}
 	attach := filepath.Join(base, "msg/attach")
-	if slices.Contains(categories, Image) && isDir(attach) {
-		dirs = append(dirs, discoverAttachImageDirs(attach, jobs)...)
+	chatAttach := filepath.Join(attach, md5Hex(sessionID))
+	if slices.Contains(categories, Image) && isDir(chatAttach) {
+		dirs = append(dirs, discoverSessionAttachImageDirs(chatAttach)...)
 	}
 	if slices.Contains(categories, File) {
 		if d := filepath.Join(base, "msg/file"); isDir(d) {
 			dirs = append(dirs, dirSpec{d, File})
 		}
-		if session := filepath.Join(attach, md5Hex(sessionID)); isDir(session) {
-			walkAttachFileDirs(session, &dirs)
+		if isDir(chatAttach) {
+			walkAttachFileDirs(chatAttach, &dirs)
 		}
 	}
 	if slices.Contains(categories, Video) {
@@ -359,32 +369,21 @@ func hasDirectoryName(name string, candidates []string) bool {
 	return false
 }
 
-// discoverAttachImageDirs lists `<chat>/<month>/Img` for every chat without
-// statting each Img: the scan's own ReadDir rejects missing ones, in
-// parallel. Listing months needs one directory open per chat, so that runs
-// in parallel too. ReadDir follows symlinks and fails on non-directories.
-func discoverAttachImageDirs(attach string, jobs int) []dirSpec {
-	chats, err := os.ReadDir(attach)
+// discoverSessionAttachImageDirs lists `<chatAttach>/<month>/Img` for the
+// target chat session only, never crossing into another chat's attach folder.
+func discoverSessionAttachImageDirs(chatAttach string) []dirSpec {
+	months, err := os.ReadDir(chatAttach)
 	if err != nil {
 		return nil
 	}
-	chatPaths := make([]string, len(chats))
-	for i, c := range chats {
-		chatPaths[i] = filepath.Join(attach, c.Name())
-	}
-	perChat := par.Map(chatPaths, jobs, func(chat string) []dirSpec {
-		months, _ := os.ReadDir(chat)
-		out := make([]dirSpec, len(months))
-		for i, m := range months {
-			out[i] = dirSpec{filepath.Join(chat, m.Name(), "Img"), Image}
+	out := make([]dirSpec, 0, len(months))
+	for _, m := range months {
+		if !m.IsDir() && m.Type()&os.ModeSymlink == 0 {
+			continue
 		}
-		return out
-	})
-	var dirs []dirSpec
-	for _, d := range perChat {
-		dirs = append(dirs, d...)
+		out = append(out, dirSpec{filepath.Join(chatAttach, m.Name(), "Img"), Image})
 	}
-	return dirs
+	return out
 }
 
 // walkAttachFileDirs collects every directory named F below dir, following

@@ -12,7 +12,7 @@ type ImageMeta struct {
 	Filename      string
 }
 
-func (m ImageMeta) Identifier() string { return trimSpace(m.Filename) }
+func (m ImageMeta) Identifier() string { return NormalizeMediaID(m.Filename) }
 func (m ImageMeta) Display() string    { return ImageTag(m.Identifier()) }
 
 // VideoMeta is packed metadata for video messages.
@@ -27,8 +27,8 @@ func (m VideoMeta) Display() string {
 	if m.Width > 0 && m.Height > 0 {
 		out += " " + itoa(int64(m.Width)) + "x" + itoa(int64(m.Height))
 	}
-	if m.Filename != "" {
-		out += " " + m.Filename
+	if name := NormalizeMediaID(m.Filename); name != "" {
+		out += " " + name
 	}
 	return out + "]"
 }
