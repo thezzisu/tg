@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
 // writeArchive writes chat.txt, chat.csv and chat.json into dir.
@@ -101,4 +104,98 @@ func writeJSON(w io.Writer, msgs []message) error {
 	}
 	_, err := w.Write(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 	return err
+}
+
+// commitStagedArchive atomically swaps staged chat.txt, chat.csv, chat.json,
+// and media/ from stageDir into outDir, rolling back already-swapped entries if
+// any destination file or directory is locked or unwritable.
+func commitStagedArchive(stageDir, outDir string) ([]ArchiveFile, error) {
+	return commitArchiveEntries(stageDir, outDir, paths.ReplaceFile, os.Rename)
+}
+
+func commitArchiveEntries(
+	stageDir, outDir string,
+	moveFile func(src, dst string) error,
+	moveDir func(src, dst string) error,
+) ([]ArchiveFile, error) {
+	backupDir := filepath.Join(stageDir, "_backup")
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return nil, fmt.Errorf("Cannot prepare archive commit: %w", err)
+	}
+
+	entries := []struct {
+		name  string
+		isDir bool
+	}{
+		{name: "chat.txt"},
+		{name: "chat.csv"},
+		{name: "chat.json"},
+		{name: "media", isDir: true},
+	}
+
+	move := func(isDir bool, src, dst string) error {
+		if isDir {
+			return moveDir(src, dst)
+		}
+		return moveFile(src, dst)
+	}
+
+	type undoOp struct {
+		dest      string
+		backup    string
+		hadBackup bool
+		isDir     bool
+	}
+	var committed []undoOp
+
+	rollback := func() {
+		for i := len(committed) - 1; i >= 0; i-- {
+			u := committed[i]
+			_ = os.RemoveAll(u.dest)
+			if u.hadBackup {
+				_ = move(u.isDir, u.backup, u.dest)
+			}
+		}
+	}
+
+	for _, e := range entries {
+		staged := filepath.Join(stageDir, e.name)
+		dest := filepath.Join(outDir, e.name)
+		backup := filepath.Join(backupDir, e.name)
+
+		_, stageErr := os.Lstat(staged)
+		hasStaged := stageErr == nil
+
+		_, destErr := os.Lstat(dest)
+		hasDest := destErr == nil
+		if destErr != nil && !errors.Is(destErr, os.ErrNotExist) {
+			rollback()
+			return nil, fmt.Errorf("Cannot inspect %s: %w", dest, destErr)
+		}
+
+		if hasDest {
+			if err := move(e.isDir, dest, backup); err != nil {
+				rollback()
+				return nil, fmt.Errorf("Cannot replace %s: %w", dest, err)
+			}
+		}
+
+		op := undoOp{dest: dest, backup: backup, hadBackup: hasDest, isDir: e.isDir}
+		if hasStaged {
+			if err := move(e.isDir, staged, dest); err != nil {
+				if hasDest {
+					_ = move(e.isDir, backup, dest)
+				}
+				rollback()
+				return nil, fmt.Errorf("Cannot write %s: %w", dest, err)
+			}
+		}
+		committed = append(committed, op)
+	}
+
+	return []ArchiveFile{
+		{"txt", filepath.Join(outDir, "chat.txt")},
+		{"csv", filepath.Join(outDir, "chat.csv")},
+		{"json", filepath.Join(outDir, "chat.json")},
+	}, nil
 }

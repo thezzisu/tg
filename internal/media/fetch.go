@@ -431,13 +431,29 @@ func (c *Cache) findForwardedInTierAll(ref ForwardedRef, tier forwardedTier) []L
 		return nil
 	}
 
+	tierWantSize := ref.DataSize
+	tierWantMD5 := ref.FullMD5
+	siblingSize := ref.ThumbSize
+	siblingSuffixes := []string{"_t", "_t.dat"}
+	if tier.isThumb {
+		tierWantSize = ref.ThumbSize
+		tierWantMD5 = ref.ThumbMD5
+		siblingSize = ref.DataSize
+		siblingSuffixes = []string{"_h", "_h.dat", "", ".dat"}
+	}
+
 	var out []Location
 	if dir := safeRecordDir(ref.RecordDir); dir != "" {
 		for _, m := range months {
 			imgDir := filepath.Join(m, "Rec", dir, "Img")
 			for _, suf := range tier.suffixes {
 				if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
-					out = append(out, Location{Path: p, Variant: tier.variant})
+					out = append(out, Location{
+						Path:     p,
+						Variant:  tier.variant,
+						WantSize: tierWantSize,
+						WantMD5:  tierWantMD5,
+					})
 				}
 			}
 		}
@@ -459,7 +475,12 @@ func (c *Cache) findForwardedInTierAll(ref ForwardedRef, tier forwardedTier) []L
 				imgDir := filepath.Join(recRoot, e.Name(), "Img")
 				for _, suf := range tier.suffixes {
 					if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
-						out = append(out, Location{Path: p, Variant: tier.variant})
+						out = append(out, Location{
+							Path:     p,
+							Variant:  tier.variant,
+							WantSize: tierWantSize,
+							WantMD5:  tierWantMD5,
+						})
 					}
 				}
 			}
@@ -469,15 +490,7 @@ func (c *Cache) findForwardedInTierAll(ref ForwardedRef, tier forwardedTier) []L
 		}
 	}
 
-	wantSize := ref.DataSize
-	siblingSize := ref.ThumbSize
-	siblingSuffixes := []string{"_t", "_t.dat"}
-	if tier.isThumb {
-		wantSize = ref.ThumbSize
-		siblingSize = ref.DataSize
-		siblingSuffixes = []string{"_h", "_h.dat", "", ".dat"}
-	}
-	if wantSize == 0 {
+	if tierWantSize == 0 && !IsMediaID(tierWantMD5) {
 		return nil
 	}
 	for _, m := range months {
@@ -493,13 +506,24 @@ func (c *Cache) findForwardedInTierAll(ref ForwardedRef, tier forwardedTier) []L
 			imgDir := filepath.Join(recRoot, e.Name(), "Img")
 			for _, suf := range tier.suffixes {
 				p := filepath.Join(imgDir, ref.Slot+suf)
-				if sz, ok := cachedPayloadSize(p); !ok || sz != wantSize {
+				if !isFile(p) {
 					continue
+				}
+				if tierWantSize > 0 {
+					if sz, ok := cachedPayloadSize(p); !ok || sz != tierWantSize {
+						continue
+					}
 				}
 				if siblingSize > 0 && !siblingPayloadMatches(imgDir, ref.Slot, siblingSuffixes, siblingSize) {
 					continue
 				}
-				out = append(out, Location{Path: p, Variant: tier.variant})
+				out = append(out, Location{
+					Path:         p,
+					Variant:      tier.variant,
+					WantSize:     tierWantSize,
+					WantMD5:      tierWantMD5,
+					FallbackScan: true,
+				})
 			}
 		}
 	}
@@ -739,8 +763,40 @@ func (c *Cache) findForwardedStickerLocations(ref ForwardedRef) []Location {
 		for _, tier := range forwardedTiers(Original) {
 			for _, loc := range c.findForwardedInTierAll(ref, tier) {
 				loc.Variant = "sticker"
+				loc.IsSticker = true
+				loc.StickerKey = ref.StickerKey
 				out = append(out, loc)
 			}
+		}
+		if dir := safeRecordDir(ref.RecordDir); dir != "" {
+			for _, m := range c.orderedAttachMonths(ref.Month) {
+				for _, p := range stickerSlotExtras(filepath.Join(m, "Rec", dir), ref.Slot) {
+					out = append(out, Location{
+						Path:       p,
+						Variant:    "sticker",
+						IsSticker:  true,
+						StickerKey: ref.StickerKey,
+						WantSize:   ref.DataSize,
+						WantMD5:    ref.FullMD5,
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func stickerSlotExtras(recDir, slot string) []string {
+	var out []string
+	for _, sub := range []string{"F", "Emoji", "Emoticon"} {
+		d := filepath.Join(recDir, sub)
+		if !isDir(d) {
+			continue
+		}
+		if p := filepath.Join(d, slot); isFile(p) {
+			out = append(out, p)
+		} else if isDir(p) {
+			walkRegularFiles(p, false, func(f string) { out = append(out, f) })
 		}
 	}
 	return out
@@ -1009,14 +1065,35 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 		if err != nil {
 			return CachedImage{}, fmt.Errorf("cannot read cached sticker: %w", err)
 		}
-		ext := DetectExt(data)
+		rawBytes := data
+		f := Classify(data)
+		if f.Kind == V2 {
+			keys, err := c.mediaKeys(samples)
+			if err != nil {
+				return CachedImage{}, fmt.Errorf("cannot derive media keys: %w", err)
+			}
+			dec, err := DecryptV2(data, keys)
+			if err != nil {
+				return CachedImage{}, err
+			}
+			data, rawBytes, f = dec.Data, dec.Data, dec.Format
+		}
+		ext := f.Ext
+		if f.Kind == Unknown {
+			ext = "bin"
+		}
+		plainBytes := data
 		if ext == "bin" && loc.StickerKey != "" {
 			if plain, ok := DecryptStickerCBC(data, loc.StickerKey); ok {
 				if pExt := DetectExt(plain); pExt != "bin" {
-					data, ext = plain, pExt
+					plainBytes, ext = plain, pExt
 				}
 			}
 		}
+		if err := verifyStickerBounds(filepath.Base(loc.Path), rawBytes, plainBytes, loc.WantSize, loc.WantMD5); err != nil {
+			return CachedImage{}, err
+		}
+		data = plainBytes
 		if ext == "wxgf" {
 			ffmpeg, err := FFmpegPath(c.env)
 			if err != nil {

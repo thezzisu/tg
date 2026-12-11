@@ -108,38 +108,51 @@ func Run(st *store.Store, o Options) (Report, error) {
 	if err := os.MkdirAll(o.OutputDir, 0o755); err != nil {
 		return Report{}, fmt.Errorf("Cannot create output dir: %w", err)
 	}
+	stageDir, err := os.MkdirTemp(o.OutputDir, ".tg-export-*")
+	if err != nil {
+		return Report{}, fmt.Errorf("Cannot create staging dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
 
-	// Planning media only reads the cache, so it overlaps the text exports;
-	// a writer error is still reported before any media work.
+	// Stage chat.txt, chat.csv, chat.json, and media/ inside stageDir first,
+	// then commit into OutputDir with rollback if any replacement fails (for
+	// instance when chat.csv is locked open in a spreadsheet on Windows) so a
+	// previous archive is never left half-overwritten.
 	type written struct {
-		files []ArchiveFile
-		err   error
+		err error
 	}
 	done := make(chan written, 1)
 	go func() {
-		files, err := writeArchive(o.OutputDir, ref.Username, r.DisplayName, msgs)
-		done <- written{files, err}
+		_, err := writeArchive(stageDir, ref.Username, r.DisplayName, msgs)
+		done <- written{err}
 	}()
 	plan := planMedia(msgs, src, ref.Username)
 	w := <-done
 	if w.err != nil {
 		return Report{}, w.err
 	}
-	r.Files = w.files
 
-	// Clean any stale media/ subdirectory from an earlier export into the same
-	// OutputDir while preserving user files placed elsewhere in OutputDir.
-	mediaDir := filepath.Join(o.OutputDir, "media")
-	if err := os.RemoveAll(mediaDir); err != nil {
-		return Report{}, fmt.Errorf("Cannot clean media dir: %w", err)
-	}
-
-	r.Media = exportMedia(o.Env, src, plan, mediaDir, ref.Username, o.Jobs)
-	voices, err := exportVoices(o.Env, st, src, ref.Username, mediaDir, len(plan.jobs)+1, msgs)
+	stageMediaDir := filepath.Join(stageDir, "media")
+	mediaOutcomes := exportMedia(o.Env, src, plan, stageMediaDir, ref.Username, o.Jobs)
+	voices, err := exportVoices(o.Env, st, src, ref.Username, stageMediaDir, len(plan.jobs)+1, msgs)
 	if err != nil {
 		return Report{}, err
 	}
-	r.Media = append(r.Media, voices...)
+	mediaOutcomes = append(mediaOutcomes, voices...)
+
+	finalFiles, err := commitStagedArchive(stageDir, o.OutputDir)
+	if err != nil {
+		return Report{}, err
+	}
+	r.Files = finalFiles
+
+	finalMediaDir := filepath.Join(o.OutputDir, "media")
+	for i := range mediaOutcomes {
+		if mediaOutcomes[i].Path != "" {
+			mediaOutcomes[i].Path = filepath.Join(finalMediaDir, filepath.Base(mediaOutcomes[i].Path))
+		}
+	}
+	r.Media = mediaOutcomes
 	return r, nil
 }
 

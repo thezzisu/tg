@@ -234,13 +234,16 @@ func TestForwardedRecordMediaQueryAndExport(t *testing.T) {
 		acctFolder  = acctID + "_c3d4"
 		chatUser    = "wxid_peer"
 		recDirName  = "dc35132fb20339e5"
-		mainImgID   = "2371d5af5952ac8a4804ef7192ec0e1d"
 		nestedImgID = "11112222333344445555666677778888"
 		kvCode      = uint64(1020215821)
 	)
 
 	mainJPEG := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x5a}, 98257-4)...)
+	mainSum := md5.Sum(mainJPEG)
+	mainImgID := hex.EncodeToString(mainSum[:])
 	thumbJPEG := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x3c}, 4223-4)...)
+	thumbSum := md5.Sum(thumbJPEG)
+	thumbImgID := hex.EncodeToString(thumbSum[:])
 	pdfBytes := []byte("%PDF-1.7 forwarded spec doc\n")
 	pdfSum := md5.Sum(pdfBytes)
 	fileMD5 := hex.EncodeToString(pdfSum[:])
@@ -248,9 +251,9 @@ func TestForwardedRecordMediaQueryAndExport(t *testing.T) {
 	recordXML := `<msg><appmsg><title>Project Chat History</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Project Chat History</title><datalist count="4">` +
 		`<dataitem datatype="1" dataid="d0"><sourcename>Peer</sourcename><sourcetime>2026-04-10 09:00</sourcetime><datadesc>intro note</datadesc></dataitem>` +
 		`<dataitem datatype="8" dataid="d1"><sourcename>Peer</sourcename><sourcetime>2026-04-10 09:01</sourcetime><datatitle>spec.pdf</datatitle><datafmt>pdf</datafmt><fullmd5>` + fileMD5 + `</fullmd5><datasize>28</datasize></dataitem>` +
-		`<dataitem datatype="2" dataid="d2"><sourcename>Peer</sourcename><sourcetime>2026-04-10 09:02</sourcetime><fullmd5>` + mainImgID + `</fullmd5><thumbfullmd5>99999999999999999999999999999999</thumbfullmd5><datasize>98257</datasize><thumbsize>4223</thumbsize></dataitem>` +
+		`<dataitem datatype="2" dataid="d2"><sourcename>Peer</sourcename><sourcetime>2026-04-10 09:02</sourcetime><fullmd5>` + mainImgID + `</fullmd5><thumbfullmd5>` + thumbImgID + `</thumbfullmd5><datasize>98257</datasize><thumbsize>4223</thumbsize></dataitem>` +
 		`<dataitem datatype="17" dataid="d3"><sourcename>Peer</sourcename><sourcetime>2026-04-10 09:03</sourcetime><recordxml><recordinfo><title>Nested History</title><datalist count="1">` +
-		`<dataitem datatype="2" dataid="n0"><sourcename>Carol</sourcename><sourcetime>2026-04-09 18:00</sourcetime><fullmd5>` + nestedImgID + `</fullmd5><thumbsize>4223</thumbsize></dataitem>` +
+		`<dataitem datatype="2" dataid="n0"><sourcename>Carol</sourcename><sourcetime>2026-04-09 18:00</sourcetime><fullmd5>` + nestedImgID + `</fullmd5><thumbfullmd5>` + thumbImgID + `</thumbfullmd5><thumbsize>4223</thumbsize></dataitem>` +
 		`</datalist></recordinfo></recordxml></dataitem>` +
 		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
 
@@ -1067,6 +1070,198 @@ func TestCrossPipelineAttachmentConsistency(t *testing.T) {
 	} {
 		if gotStatus[wantKey] != wantSt {
 			t.Errorf("manifest[%s] = %q, want %q (full: %+v)", wantKey, gotStatus[wantKey], wantSt, doc.Data.Media)
+		}
+	}
+}
+
+func TestForwardedRecVerificationStickerSlotVoiceFallbackAndAtomicExport(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+
+	const (
+		acctID     = "wxid_hardened"
+		acctFolder = acctID + "_h204"
+		chatUser   = "wxid_hardpeer"
+		recDir     = "rec_hardened_01"
+		kvCode     = uint64(1020215821)
+	)
+
+	md5HexOf := func(b []byte) string {
+		s := md5.Sum(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	// 1. Two distinct 73-byte JPEGs:
+	//    - Slot 0 expects img73GoodMD5, but Rec/<dir>/Img/0 holds img73Wrong (same 73B size, wrong MD5) -> MUST fail!
+	//    - Slot 1 expects img73FallbackMD5; Rec/<dir>/Img/1_h holds img73Wrong, while Rec/<dir>/Img/1 holds img73Fallback -> MUST fall back to 1!
+	img73Good := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0xAA}, 73-4)...)
+	img73Wrong := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0xBB}, 73-4)...)
+	img73Fallback := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0xCC}, 73-4)...)
+	img73GoodMD5 := md5HexOf(img73Good)
+	img73FallbackMD5 := md5HexOf(img73Fallback)
+
+	// 2. Forwarded AES-128-CBC sticker stored ONLY in Rec/<dir>/Img/2 (absent from Emoticon cache).
+	recStickerPlain := pngBytes
+	recStickerKeyHex := "11223344556677889900aabbccddeeff"
+	recStickerKeyRaw, _ := hex.DecodeString(recStickerKeyHex)
+	blk, _ := aes.NewCipher(recStickerKeyRaw)
+	pad := aes.BlockSize - (len(recStickerPlain) % aes.BlockSize)
+	padded := append(append([]byte(nil), recStickerPlain...), bytes.Repeat([]byte{byte(pad)}, pad)...)
+	recStickerCBC := make([]byte, len(padded))
+	iv := append([]byte(nil), recStickerKeyRaw...)
+	for off := 0; off < len(padded); off += aes.BlockSize {
+		xored := make([]byte, aes.BlockSize)
+		for j := 0; j < aes.BlockSize; j++ {
+			xored[j] = padded[off+j] ^ iv[j]
+		}
+		blk.Encrypt(recStickerCBC[off:off+aes.BlockSize], xored)
+		copy(iv, recStickerCBC[off:off+aes.BlockSize])
+	}
+	recStickerMD5 := md5HexOf(recStickerCBC)
+
+	// 3. Forwarded voice where first candidate Rec/<dir>/A/3 is corrupt garbage and
+	//    fallback candidate Rec/<dir>/A/3.amr is valid AMR audio.
+	corruptVoice := []byte("not-a-valid-voice-stream")
+	validAMR := []byte("#!AMR\nvalid-fallback-amr")
+
+	fwdXML := `<msg><appmsg><title>Hardened Record</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Hardened Record</title><datalist count="4">` +
+		`<dataitem datatype="2" dataid="h0"><sourcename>Peer</sourcename><sourcetime>2026-04-12 10:00</sourcetime><fullmd5>` + img73GoodMD5 + `</fullmd5><datasize>73</datasize></dataitem>` +
+		`<dataitem datatype="2" dataid="h1"><sourcename>Peer</sourcename><sourcetime>2026-04-12 10:01</sourcetime><fullmd5>` + img73FallbackMD5 + `</fullmd5><datasize>73</datasize></dataitem>` +
+		`<dataitem datatype="37" dataid="h2"><sourcename>Peer</sourcename><sourcetime>2026-04-12 10:02</sourcetime><fullmd5>` + recStickerMD5 + `</fullmd5><aeskey>` + recStickerKeyHex + `</aeskey><datasize>` + fmt.Sprintf("%d", len(recStickerCBC)) + `</datasize></dataitem>` +
+		`<dataitem datatype="3" dataid="h3"><sourcename>Peer</sourcename><sourcetime>2026-04-12 10:03</sourcetime><duration>2000</duration></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+
+	accountParent := paths.DocumentsAccountFilesDir(e.Home)
+	dbDir, stateDB := buildCustomAccountStore(t, accountParent, acctFolder, chatUser, "HardPeer", []msg{
+		{1, 19<<32 | 49, ts("2026-04-12 10:05:00"), chatUser, fwdXML, nil, packedRecord(recDir)},
+	})
+
+	accountBase := filepath.Join(accountParent, acctFolder)
+	kvDir := filepath.Join(accountBase, "net", "kvcomm")
+	if runtime.GOOS != "windows" {
+		kvDir = paths.KVCommCandidateDirsForAccount(e.Home, accountBase)[0]
+	}
+	if err := os.MkdirAll(kvDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kvDir, fmt.Sprintf("key_%d_0_1_1700000000_1_3600_input.statistic", kvCode)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	chatSum := md5.Sum([]byte(chatUser))
+	recRoot := filepath.Join(accountBase, "msg", "attach", hex.EncodeToString(chatSum[:]), "2026-04", "Rec", recDir)
+	for path, data := range map[string][]byte{
+		filepath.Join(recRoot, "Img", "0"):   v2EncryptForTest(kvCode, acctID, img73Wrong),
+		filepath.Join(recRoot, "Img", "1_h"): v2EncryptForTest(kvCode, acctID, img73Wrong),
+		filepath.Join(recRoot, "Img", "1"):   v2EncryptForTest(kvCode, acctID, img73Fallback),
+		filepath.Join(recRoot, "Img", "2"):   recStickerCBC,
+		filepath.Join(recRoot, "A", "3"):     corruptVoice,
+		filepath.Join(recRoot, "A", "3.amr"): validAMR,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A. `tg media` rejects same-size wrong-MD5 image `img73GoodMD5`,
+	//    falls back past tampered `1_h` to valid `1` for `img73FallbackMD5`,
+	//    and decodes AES-CBC sticker directly from `Rec/<dir>/Img/2`.
+	mediaOut := filepath.Join(e.Tmp, "hardened-media")
+	mrBad := e.run(t, "media", chatUser, img73GoodMD5, "--output", mediaOut, "--db-dir", dbDir, "--state-db", stateDB)
+	mrBad.mustFail(t, 1, "1 of 1 media ids could not be saved")
+	if _, err := os.Stat(filepath.Join(mediaOut, img73GoodMD5+".jpg")); err == nil {
+		t.Fatalf("tg media silently wrote wrong-digest 73-byte forwarded image")
+	}
+
+	mrGood := e.run(t, "media", chatUser, img73FallbackMD5, "[sticker:"+recStickerMD5+"]",
+		"--output", mediaOut, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	mrGood.stdoutHas(t,
+		img73FallbackMD5+"  original  ",
+		recStickerMD5+"  sticker  ",
+	)
+	assertFile(t, filepath.Join(mediaOut, img73FallbackMD5+".jpg"), img73Fallback, 0o600)
+	assertFile(t, filepath.Join(mediaOut, recStickerMD5+".png"), recStickerPlain, 0o600)
+
+	// B. `tg export --json` rejects `img73GoodMD5` (status=failed, not written),
+	//    exports `img73FallbackMD5`, exports AES-CBC Rec sticker, and falls back past
+	//    corrupt `A/3` to export `A/3.amr`.
+	exportOut := filepath.Join(e.Tmp, "hardened-export")
+	er := e.run(t, "export", chatUser, "--output", exportOut, "--json", "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	if _, err := os.Stat(filepath.Join(exportOut, "media", img73GoodMD5+".jpg")); err == nil {
+		t.Fatalf("tg export silently wrote wrong-digest 73-byte forwarded image")
+	}
+	assertFile(t, filepath.Join(exportOut, "media", img73FallbackMD5+".jpg"), img73Fallback, 0)
+
+	var doc struct {
+		Success bool `json:"success"`
+		Data    struct {
+			MediaCount       int `json:"media_count"`
+			MediaTotal       int `json:"media_total"`
+			MediaUnavailable int `json:"media_unavailable"`
+			Media            []struct {
+				Status   string `json:"status"`
+				Category string `json:"category"`
+				MediaID  string `json:"media_id"`
+				Name     string `json:"name"`
+			} `json:"media"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(er.Stdout), &doc); err != nil {
+		t.Fatalf("export --json: %v\n%s", err, er.Stdout)
+	}
+	if doc.Data.MediaCount != 3 || doc.Data.MediaTotal != 4 || doc.Data.MediaUnavailable != 1 {
+		t.Fatalf("unexpected export counts: %+v\nraw:\n%s", doc.Data, er.Stdout)
+	}
+	for _, it := range doc.Data.Media {
+		switch it.Category + ":" + it.MediaID {
+		case "image:" + img73GoodMD5:
+			if it.Status != "failed" {
+				t.Errorf("tampered 73B image status = %q, want failed", it.Status)
+			}
+		case "image:" + img73FallbackMD5:
+			if it.Status != "exported" {
+				t.Errorf("fallback 73B image status = %q, want exported", it.Status)
+			}
+		case "sticker:" + recStickerMD5:
+			if it.Status != "exported" {
+				t.Errorf("Rec AES-CBC sticker status = %q, want exported", it.Status)
+			}
+			assertFile(t, filepath.Join(exportOut, "media", it.Name), recStickerPlain, 0)
+		case "voice:h3":
+			if it.Status != "exported" {
+				t.Errorf("fallback forwarded voice status = %q, want exported", it.Status)
+			}
+			assertFile(t, filepath.Join(exportOut, "media", it.Name), validAMR, 0)
+		default:
+			t.Errorf("unexpected manifest item: %+v", it)
+		}
+	}
+
+	// C. On Windows, lock chat.csv open (without FILE_SHARE_DELETE) and verify a
+	//    failed second export into the same directory leaves the first archive intact.
+	if runtime.GOOS == "windows" {
+		lockedDir := filepath.Join(e.Tmp, "locked-archive")
+		e.run(t, fixtureArgs("export", "wxid_alice", "--output", lockedDir)...).mustSucceed(t)
+		txtBefore, err := os.ReadFile(filepath.Join(lockedDir, "chat.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		csvFile, err := os.Open(filepath.Join(lockedDir, "chat.csv"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer csvFile.Close()
+
+		e.run(t, fixtureArgs("export", "wxid_bob", "--output", lockedDir)...).mustFail(t, 1, "chat.csv")
+		txtAfter, err := os.ReadFile(filepath.Join(lockedDir, "chat.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(txtBefore, txtAfter) {
+			t.Fatalf("failed export left mixed chat.txt:\nbefore:\n%s\nafter:\n%s", txtBefore, txtAfter)
 		}
 	}
 }

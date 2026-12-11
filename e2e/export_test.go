@@ -176,7 +176,7 @@ printf 'RIFF\044\000\000\000WAVEfmt \020\000\000\000\001\000\001\000\300\135\000
 	}
 	argv := strings.Split(strings.TrimSuffix(string(args), "\n"), "\n")
 	if len(argv) != 10 || argv[0] != "decode" || argv[1] != "-i" || argv[3] != "-o" ||
-		argv[4] != filepath.Join(media, "wxid_alice_Voice_34_0001_4.wav") ||
+		filepath.Base(argv[4]) != "wxid_alice_Voice_34_0001_4.wav" ||
 		strings.Join(argv[5:], " ") != "--sample-rate 24000 --tolerant skip --wav" {
 		t.Errorf("decoder argv %q, want decode -i <in> -o <wav> --sample-rate 24000 --tolerant skip --wav", argv)
 	}

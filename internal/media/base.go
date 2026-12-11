@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -278,6 +279,27 @@ func verifyPayloadBounds(label string, payload []byte, wantSize uint64, wantMD5 
 	if IsMediaID(wantMD5) {
 		if got := md5BytesHex(payload); got != wantMD5 {
 			return fmt.Errorf("%w: cached image md5 mismatch for %s: got %s, want %s", ErrVerificationMismatch, label, got, wantMD5)
+		}
+	}
+	return nil
+}
+
+// VerifyStickerBounds validates a cached sticker against optional metadata
+// size and MD5 bounds. Sticker XML items may record either the AES-CBC
+// ciphertext length/digest or the decrypted plaintext length/digest, so a
+// match against either representation is accepted.
+func VerifyStickerBounds(label string, raw, plain []byte, wantSize uint64, wantMD5 string) error {
+	return verifyStickerBounds(label, raw, plain, wantSize, wantMD5)
+}
+
+func verifyStickerBounds(label string, raw, plain []byte, wantSize uint64, wantMD5 string) error {
+	if wantSize > 0 && uint64(len(plain)) != wantSize && uint64(len(raw)) != wantSize {
+		return fmt.Errorf("%w: cached sticker size mismatch for %s: got %d bytes, want %d", ErrVerificationMismatch, label, len(plain), wantSize)
+	}
+	if IsMediaID(wantMD5) {
+		plainMD5 := md5BytesHex(plain)
+		if plainMD5 != wantMD5 && (bytes.Equal(raw, plain) || md5BytesHex(raw) != wantMD5) {
+			return fmt.Errorf("%w: cached sticker md5 mismatch for %s: got %s, want %s", ErrVerificationMismatch, label, plainMD5, wantMD5)
 		}
 	}
 	return nil

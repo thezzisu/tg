@@ -65,6 +65,8 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 				Slot:      rec.Image.Slot,
 				DataSize:  rec.Image.DataSize,
 				ThumbSize: rec.Image.ThumbSize,
+				FullMD5:   rec.Image.FullMD5,
+				ThumbMD5:  rec.Image.ThumbFullMD5,
 			})
 			if media.IsMediaID(rec.Image.ThumbFullMD5) && rec.Image.ThumbFullMD5 != rec.Image.ID {
 				refs[rec.Image.ThumbFullMD5] = append(refs[rec.Image.ThumbFullMD5], media.ForwardedRef{
@@ -119,6 +121,7 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 				DataSize:   rec.Sticker.DataSize,
 				ThumbSize:  rec.Sticker.ThumbSize,
 				FullMD5:    key,
+				ThumbMD5:   rec.Sticker.ThumbFullMD5,
 				StickerKey: rec.Sticker.AESKey,
 			})
 		}
