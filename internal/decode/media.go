@@ -283,17 +283,21 @@ func (l LinkInfo) Display() string {
 
 // ParseLinkInfo reads a subtype-5 app message; false for other subtypes.
 func ParseLinkInfo(xml string) (LinkInfo, bool) {
-	if !strings.Contains(xml, "<type>5</type>") {
+	if appMessageType(xml) != 5 {
 		return LinkInfo{}, false
 	}
+	outer := outerAppMsgXML(xml)
 	var l LinkInfo
-	l.Title, _ = ExtractXMLTag(xml, "title")
-	l.Description, _ = ExtractXMLTag(xml, "des")
-	l.URL, _ = ExtractXMLTag(xml, "url")
+	l.Title, _ = ExtractXMLTag(outer, "title")
+	l.Title = trimSpace(StripCDATA(l.Title))
+	l.Description, _ = ExtractXMLTag(outer, "des")
+	l.Description = trimSpace(StripCDATA(l.Description))
+	l.URL, _ = ExtractXMLTag(outer, "url")
+	l.URL = trimSpace(StripCDATA(l.URL))
 	return l, true
 }
 
-// MiniProgramInfo is a mini program app message (type 49, subtype 33).
+// MiniProgramInfo is a mini program app message (type 49, subtype 33 or 36).
 type MiniProgramInfo struct {
 	Title, AppName, PagePath string
 }
@@ -315,15 +319,20 @@ func (m MiniProgramInfo) Display() string {
 	return out
 }
 
-// ParseMiniProgramInfo reads a subtype-33 app message; false otherwise.
+// ParseMiniProgramInfo reads a subtype-33 or subtype-36 app message; false otherwise.
 func ParseMiniProgramInfo(xml string) (MiniProgramInfo, bool) {
-	if !strings.Contains(xml, "<type>33</type>") {
+	sub := appMessageType(xml)
+	if sub != 33 && sub != 36 {
 		return MiniProgramInfo{}, false
 	}
+	outer := outerAppMsgXML(xml)
 	var m MiniProgramInfo
-	m.Title, _ = ExtractXMLTag(xml, "title")
-	m.AppName, _ = ExtractXMLTag(xml, "appname")
-	m.PagePath, _ = ExtractXMLTag(xml, "pagepath")
+	m.Title, _ = ExtractXMLTag(outer, "title")
+	m.Title = trimSpace(StripCDATA(m.Title))
+	m.AppName, _ = ExtractXMLTag(outer, "appname")
+	m.AppName = trimSpace(StripCDATA(m.AppName))
+	m.PagePath, _ = ExtractXMLTag(outer, "pagepath")
+	m.PagePath = trimSpace(StripCDATA(m.PagePath))
 	return m, true
 }
 
@@ -337,9 +346,9 @@ type FileInfo struct {
 // Display renders `[file] name (size)`. The name falls back to fallback,
 // then to `unknown_file[.ext]`.
 func (f FileInfo) Display(fallback string) string {
-	name := firstNonBlank(f.Title, fallback)
+	name := firstNonBlank(StripCDATA(f.Title), fallback)
 	if name == "" {
-		ext := strings.TrimLeft(trimSpace(f.FileExt), ".")
+		ext := strings.TrimLeft(trimSpace(StripCDATA(f.FileExt)), ".")
 		if ext == "" {
 			name = "unknown_file"
 		} else {
@@ -358,15 +367,21 @@ func ParseFileInfo(xml string) (FileInfo, bool) {
 	if IsPatAppMessage(xml) {
 		return FileInfo{}, false
 	}
-	if !strings.Contains(xml, "<type>6</type>") && !strings.Contains(xml, "<type>62</type>") {
+	sub := appMessageType(xml)
+	if sub != 6 && sub != 62 {
 		return FileInfo{}, false
 	}
+	outer := outerAppMsgXML(xml)
 	var f FileInfo
-	f.Title, _ = ExtractXMLTag(xml, "title")
-	if v, ok := ExtractXMLTag(xml, "totallen"); ok {
-		f.TotalLen, _ = parseUint(v, 64)
+	if title, ok := ExtractXMLTag(outer, "title"); ok {
+		f.Title = trimSpace(StripCDATA(title))
 	}
-	f.FileExt, _ = ExtractXMLTag(xml, "fileext")
+	if v, ok := ExtractXMLTag(outer, "totallen"); ok {
+		f.TotalLen, _ = parseUint(trimSpace(StripCDATA(v)), 64)
+	}
+	if ext, ok := ExtractXMLTag(outer, "fileext"); ok {
+		f.FileExt = trimSpace(StripCDATA(ext))
+	}
 	return f, true
 }
 
@@ -385,16 +400,17 @@ func (s ShortVideoFeedInfo) IsVideo() bool {
 // ParseShortVideoFeedInfo reads a subtype-51 message with a `finderFeed`;
 // false otherwise.
 func ParseShortVideoFeedInfo(xml string) (ShortVideoFeedInfo, bool) {
-	if !strings.Contains(xml, "<type>51</type>") {
+	if appMessageType(xml) != 51 {
 		return ShortVideoFeedInfo{}, false
 	}
-	feed, ok := ExtractXMLTag(xml, "finderFeed")
+	outer := outerAppMsgXML(xml)
+	feed, ok := ExtractXMLTag(outer, "finderFeed")
 	if !ok {
 		return ShortVideoFeedInfo{}, false
 	}
 	media, _ := ExtractXMLTag(feed, "media")
 	var s ShortVideoFeedInfo
-	s.Title = shortVideoTitle(xml, feed, media)
+	s.Title = shortVideoTitle(outer, feed, media)
 	s.Nickname, _ = extractCleanXMLTag(feed, "nickname")
 	s.Description, _ = extractCleanXMLTag(feed, "desc")
 	s.feedType, s.hasFeedType = ExtractXMLTagInt(feed, "feedType")
@@ -438,8 +454,22 @@ func IsShortVideoAppMessage(xml string) bool {
 	return ok && info.IsVideo()
 }
 
+// outerAppMsgXML strips nested <recorditem> and <refermsg> bodies so outer
+// <appmsg> fields (<type>, <title>, <des>, <patinfo>) are never shadowed by
+// embedded chat-history or quoted message markup.
+func outerAppMsgXML(xml string) string {
+	for _, nested := range []string{"recorditem", "refermsg"} {
+		if e, ok := FindXMLElement(xml, nested); ok {
+			xml = xml[:e.Start] + xml[e.End:]
+		}
+	}
+	return xml
+}
+
 // IsPatAppMessage reports a pat interaction app message.
-func IsPatAppMessage(xml string) bool { return strings.Contains(xml, "<patinfo") }
+func IsPatAppMessage(xml string) bool {
+	return strings.Contains(outerAppMsgXML(xml), "<patinfo")
+}
 
 // LocalTypeLow32 is the message type stored in local_type's low 32 bits.
 func LocalTypeLow32(localType int64) int64 { return int64(uint64(localType) & 0xffff_ffff) }
@@ -473,8 +503,8 @@ func isFileAppMessage(localType int64, rawBody string) bool {
 	if sub, ok := AppMessageSubtype(localType); ok && (sub == 6 || sub == 62) {
 		return true
 	}
-	t, ok := ExtractXMLTagInt(rawBody, "type")
-	return ok && (t == 6 || t == 62)
+	t := appMessageType(rawBody)
+	return t == 6 || t == 62
 }
 
 // HasMediaType reports whether a message carries the named media type ("image",

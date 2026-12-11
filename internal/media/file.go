@@ -156,6 +156,9 @@ func (cat *FileCatalog) Resolve(spec FileSpec) FileResolution {
 	stored := strings.TrimSpace(spec.StoredName)
 	title := strings.TrimSpace(spec.Title)
 	ext := strings.ToLower(strings.TrimLeft(strings.TrimSpace(spec.Ext), "."))
+	if strings.Contains(ext, ".") {
+		_, ext = splitName("x." + ext)
+	}
 	if ext == "" && stored != "" {
 		_, ext = splitName(strings.ToLower(stored))
 	}
@@ -221,6 +224,13 @@ func (cat *FileCatalog) Resolve(spec FileSpec) FileResolution {
 	if isMonthName(month) {
 		if narrowed := filterCatalogFiles(matches, func(f *catalogFile) bool { return f.month == month }); len(narrowed) > 0 {
 			matches = narrowed
+		} else if md5Want == "" && stored == "" && spec.Size == 0 {
+			// Without MD5, packed stored name, or byte length, never cross-assign a
+			// file explicitly scoped to a different YYYY-MM directory.
+			matches = filterCatalogFiles(matches, func(f *catalogFile) bool { return f.month == "" })
+			if len(matches) == 0 {
+				return FileResolution{Status: FileMissing}
+			}
 		}
 	}
 

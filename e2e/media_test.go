@@ -1455,3 +1455,235 @@ func TestTopLevelIntegrityBoundsAndRemoteVideoManifest(t *testing.T) {
 		t.Fatalf("unexpected remote video manifest: %+v\nraw:\n%s", rdoc.Data, rr.Stdout)
 	}
 }
+
+func TestMultiShardVoicesResourcePackedKeyRotationAndNonMD5Isolation(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+
+	const (
+		acctID     = "wxid_archroot"
+		acctFolder = acctID + "_a206"
+		chatUser   = "wxid_archpeer"
+		groupChat  = "archteam@chatroom"
+		bobUser    = "wxid_archbob"
+		codeOld    = uint64(101010101)
+		codeNew    = uint64(202020202)
+		resImgID   = "aaaa0000bbbb1111cccc2222dddd3333"
+		rotImgID   = "eeee4444ffff55550000666611117777"
+		grpImgID   = "88889999aaaabbbbccccddddeeeeffff"
+		recDirA    = "rec_nomd5_a"
+		recDirB    = "rec_nomd5_b"
+	)
+
+	resImgPlain := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x41}, 120-4)...)
+	rotImgPlain := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}, bytes.Repeat([]byte{0x42}, 140-8)...)
+	nomd5ImgA := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x51}, 90-4)...)
+	nomd5ImgB := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x52}, 96-4)...)
+	amrShard0 := []byte("#!AMR\nvoice-from-media-0")
+	amrShard1 := []byte("#!AMR\nvoice-from-media-1")
+
+	fwdNoMD5 := func(title string) string {
+		return `<msg><appmsg><title>` + title + `</title><type>19</type><recorditem><![CDATA[<recordinfo><title>` + title + `</title><datalist count="1">` +
+			`<dataitem datatype="2" dataid="0"><sourcename>Peer</sourcename><sourcetime>2026-04-16 09:00</sourcetime></dataitem>` +
+			`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+	}
+
+	accountParent := paths.DocumentsAccountFilesDir(e.Home)
+	dbDir := filepath.Join(accountParent, acctFolder, "db_storage")
+	b := &fixtureBuilder{dbDir: dbDir, keys: keys.KeyMap{}}
+
+	t1 := ts("2026-04-16 08:00:00") // shard 0, local_id=1 (voice in media_0.db)
+	t2 := ts("2026-04-16 08:05:00") // shard 0, local_id=2 (top-level image whose packed_info is ONLY in message_resource.db!)
+	t3 := ts("2026-04-16 08:10:00") // shard 0, local_id=3 (forwarded record A with MD5-less dataid="0")
+	t4 := ts("2026-04-16 09:00:00") // shard 1, local_id=1 (COLLIDING local_id=1! voice in media_1.db)
+	t5 := ts("2026-04-16 09:05:00") // shard 1, local_id=2 (rotated kvcomm key image)
+	t6 := ts("2026-04-16 09:10:00") // shard 1, local_id=3 (forwarded record B with MD5-less dataid="0")
+
+	if err := b.create("contact/contact.db", func(d *db) {
+		d.exec(`CREATE TABLE contact(
+			id INTEGER PRIMARY KEY, username TEXT, local_type INTEGER, alias TEXT,
+			encrypt_username TEXT, flag INTEGER, delete_flag INTEGER, verify_flag INTEGER,
+			remark TEXT, remark_quan_pin TEXT, remark_pin_yin_initial TEXT, nick_name TEXT,
+			pin_yin_initial TEXT, quan_pin TEXT, big_head_url TEXT, small_head_url TEXT,
+			head_img_md5 TEXT, chat_room_notify INTEGER, is_in_chat_room INTEGER,
+			description TEXT, extra_buffer BLOB, chat_room_type INTEGER)`)
+		d.exec(`INSERT INTO contact(id, username, local_type, alias, flag, delete_flag, verify_flag, remark, nick_name)
+			VALUES (1, ?, 1, '', 3, 0, 0, '', 'ArchPeer'),
+			       (2, ?, 1, '', 1, 0, 0, '', 'Self'),
+			       (3, ?, 2, '', 1, 0, 0, '', 'ArchTeam'),
+			       (4, ?, 1, '', 3, 0, 0, '', 'ArchBob')`, chatUser, acctID, groupChat, bobUser)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.create("session/session.db", func(d *db) {
+		d.exec(`CREATE TABLE SessionTable(username TEXT PRIMARY KEY, type INTEGER, unread_count INTEGER,
+			summary TEXT, status INTEGER, last_timestamp INTEGER, sort_timestamp INTEGER)`)
+		d.exec(`INSERT INTO SessionTable(username, type, unread_count, summary, status, last_timestamp, sort_timestamp)
+			VALUES (?, 0, 0, '', 0, ?, ?), (?, 0, 0, '', 0, ?, ?)`, chatUser, t6, t6, groupChat, t6, t6)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.create("message/message_0.db", func(d *db) {
+		ids := createShard(d, []string{chatUser, acctID, groupChat, bobUser})
+		insertMessages(d, ids, chatUser, []msg{
+			{1, 34, t1, chatUser, `<msg><voicemsg endflag="1" voicelength="2000"/></msg>`, nil, nil},
+			{2, 3, t2, chatUser, `<msg><img length="120"/></msg>`, nil, nil}, // NULL packed_info_data in message_0.db!
+			{3, 19<<32 | 49, t3, chatUser, fwdNoMD5("Bundle A"), nil, packedRecord(recDirA)},
+		})
+		// Group message from ArchBob WITHOUT "wxid_archbob:\n" body prefix (packed-only image):
+		// must attribute Sender="ArchBob", NEVER "Me"!
+		insertMessages(d, ids, groupChat, []msg{
+			{1, 3, t2, bobUser, "", nil, packedImage(grpImgID)},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.create("message/message_1.db", func(d *db) {
+		ids := createShard(d, []string{chatUser, acctID})
+		insertMessages(d, ids, chatUser, []msg{
+			{1, 34, t4, chatUser, `<msg><voicemsg endflag="1" voicelength="3000"/></msg>`, nil, nil}, // colliding local_id=1!
+			{2, 3, t5, chatUser, `<msg><img length="140"/></msg>`, nil, packedImage(rotImgID)},
+			{3, 19<<32 | 49, t6, chatUser, fwdNoMD5("Bundle B"), nil, packedRecord(recDirB)},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.create("message/message_resource.db", func(d *db) {
+		fillResources(d)
+		d.exec(`INSERT INTO ChatName2Id(rowid, user_name, update_time) VALUES (1, ?, 0)`, chatUser)
+		d.exec(`INSERT INTO MessageResourceInfo(chat_id, message_create_time, message_local_id, packed_info)
+			VALUES (1, ?, 2, ?)`, t2, packedImage(resImgID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.create("message/media_0.db", func(d *db) {
+		d.exec(`CREATE TABLE Name2Id(user_name TEXT)`)
+		d.exec(`INSERT INTO Name2Id(rowid, user_name) VALUES (1, ?)`, chatUser)
+		d.exec(`CREATE TABLE VoiceInfo(chat_name_id INTEGER, create_time INTEGER, local_id INTEGER, svr_id INTEGER, voice_data BLOB)`)
+		d.exec(`INSERT INTO VoiceInfo(chat_name_id, create_time, local_id, svr_id, voice_data) VALUES (1, ?, 1, 9001, ?)`, t1, amrShard0)
+		// Empty voice_data placeholder row must NOT abort `tg export`!
+		d.exec(`INSERT INTO VoiceInfo(chat_name_id, create_time, local_id, svr_id, voice_data) VALUES (1, ?, 999, 9999, NULL)`, t1+1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.create("message/media_1.db", func(d *db) {
+		d.exec(`CREATE TABLE Name2Id(user_name TEXT)`)
+		d.exec(`INSERT INTO Name2Id(rowid, user_name) VALUES (1, ?)`, chatUser)
+		d.exec(`CREATE TABLE VoiceInfo(chat_name_id INTEGER, create_time INTEGER, local_id INTEGER, svr_id INTEGER, voice_data BLOB)`)
+		d.exec(`INSERT INTO VoiceInfo(chat_name_id, create_time, local_id, svr_id, voice_data) VALUES (1, ?, 1, 9002, ?)`, t4, amrShard1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stateDB := filepath.Join(accountParent, acctFolder+"-state.db")
+	if err := writeStateDB(stateDB, dbDir, b.keys); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lay out BOTH rotated kvcomm key codes (codeOld and codeNew) + cached media.
+	accountBase := filepath.Join(accountParent, acctFolder)
+	kvDir := filepath.Join(accountBase, "net", "kvcomm")
+	if runtime.GOOS != "windows" {
+		kvDir = paths.KVCommCandidateDirsForAccount(e.Home, accountBase)[0]
+	}
+	if err := os.MkdirAll(kvDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []uint64{codeOld, codeNew} {
+		if err := os.WriteFile(filepath.Join(kvDir, fmt.Sprintf("key_%d_0_1_1700000000_1_3600_input.statistic", code)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	chatSum := md5.Sum([]byte(chatUser))
+	attachApr := filepath.Join(accountBase, "msg", "attach", hex.EncodeToString(chatSum[:]), "2026-04")
+	for path, data := range map[string][]byte{
+		filepath.Join(attachApr, "Img", resImgID+".dat"):     v2EncryptForTest(codeOld, acctID, resImgPlain),
+		filepath.Join(attachApr, "Img", rotImgID+".dat"):     v2EncryptForTest(codeNew, acctID, rotImgPlain),
+		filepath.Join(attachApr, "Rec", recDirA, "Img", "0"): v2EncryptForTest(codeOld, acctID, nomd5ImgA),
+		filepath.Join(attachApr, "Rec", recDirB, "Img", "0"): v2EncryptForTest(codeNew, acctID, nomd5ImgB),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Group unprefixed row attributes to ArchBob, NOT Me.
+	grpMsgs := e.run(t, "messages", groupChat, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	grpMsgs.stdoutHas(t, "ArchBob: [img:"+grpImgID+"]")
+	if strings.Contains(grpMsgs.Stdout, "Me: [img:") {
+		t.Fatalf("unprefixed group member message misattributed to Me:\n%s", grpMsgs.Stdout)
+	}
+
+	// 2. `tg messages` and `tg query --contains` see resImgID hydrated from message_resource.db!
+	chatMsgs := e.run(t, "messages", chatUser, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	chatMsgs.stdoutHas(t, "[img:"+resImgID+"]", "[img:"+rotImgID+"]")
+	qr := e.run(t, "query", "--session", chatUser, "--contains", resImgID, "--format", "json", "--fields", "body",
+		"--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	if strings.Count(qr.Stdout, "\n") != 1 {
+		t.Fatalf("query --contains %s missed message_resource.db packed_info:\n%s", resImgID, qr.Stdout)
+	}
+
+	// 3. `tg media` decrypts BOTH rotated-key images in a single invocation!
+	mediaOut := filepath.Join(e.Tmp, "arch-media")
+	e.run(t, "media", chatUser, resImgID, rotImgID, "--output", mediaOut, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	assertFile(t, filepath.Join(mediaOut, resImgID+".jpg"), resImgPlain, 0o600)
+	assertFile(t, filepath.Join(mediaOut, rotImgID+".png"), rotImgPlain, 0o600)
+
+	// 4. `tg export --json` exports:
+	//    - resImgID (hydrated from message_resource.db, decrypted with codeOld)
+	//    - rotImgID (decrypted with codeNew)
+	//    - BOTH MD5-less dataid="0" forwarded images from Bundle A and Bundle B without collision!
+	//    - BOTH voices from media_0.db and media_1.db despite colliding local_id=1, surviving empty placeholder row 999!
+	exportOut := filepath.Join(e.Tmp, "arch-export")
+	er := e.run(t, "export", chatUser, "--output", exportOut, "--json", "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	assertFile(t, filepath.Join(exportOut, "media", resImgID+".jpg"), resImgPlain, 0)
+	assertFile(t, filepath.Join(exportOut, "media", rotImgID+".png"), rotImgPlain, 0)
+
+	var doc struct {
+		Success bool `json:"success"`
+		Data    struct {
+			MediaCount int `json:"media_count"`
+			Media      []struct {
+				Status       string `json:"status"`
+				Category     string `json:"category"`
+				MessageIndex int    `json:"message_index"`
+				MediaID      string `json:"media_id"`
+				Name         string `json:"name"`
+			} `json:"media"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(er.Stdout), &doc); err != nil {
+		t.Fatalf("export --json: %v\n%s", err, er.Stdout)
+	}
+	// 6 exported files: resImgID, rotImgID, 2 distinct dataid="0" forwarded images, and 2 voices (media_0 + media_1).
+	if !doc.Success || doc.Data.MediaCount != 6 {
+		t.Fatalf("expected 6 exported media files, got %+v\nraw:\n%s", doc.Data, er.Stdout)
+	}
+	exportedVoices := map[int]string{}
+	exportedNoMD5Imgs := map[int]string{}
+	for _, it := range doc.Data.Media {
+		if it.Status != "exported" {
+			continue
+		}
+		if it.Category == "voice" {
+			exportedVoices[it.MessageIndex] = it.Name
+		}
+		if it.Category == "image" && it.MediaID == "0" {
+			exportedNoMD5Imgs[it.MessageIndex] = it.Name
+		}
+	}
+	if len(exportedVoices) != 2 || exportedVoices[0] == "" || exportedVoices[3] == "" {
+		t.Fatalf("multi-shard voices not matched to message indices 0 and 3: %+v", doc.Data.Media)
+	}
+	assertFile(t, filepath.Join(exportOut, "media", exportedVoices[0]), amrShard0, 0)
+	assertFile(t, filepath.Join(exportOut, "media", exportedVoices[3]), amrShard1, 0)
+
+	if len(exportedNoMD5Imgs) != 2 || exportedNoMD5Imgs[2] == "" || exportedNoMD5Imgs[5] == "" || exportedNoMD5Imgs[2] == exportedNoMD5Imgs[5] {
+		t.Fatalf("MD5-less dataid=0 forwarded images collided or dropped: %+v", doc.Data.Media)
+	}
+	assertFile(t, filepath.Join(exportOut, "media", exportedNoMD5Imgs[2]), nomd5ImgA, 0)
+	assertFile(t, filepath.Join(exportOut, "media", exportedNoMD5Imgs[5]), nomd5ImgB, 0)
+}

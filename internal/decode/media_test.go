@@ -474,3 +474,57 @@ func TestUnifiedAttachmentIRMatrix(t *testing.T) {
 		t.Errorf("top-level uppercase image decoded to %q, want [img:%s]", topDecoded.Content, lowerImgID)
 	}
 }
+
+func TestXMLQuotedAnglesCDATAAndNestedTagIsolation(t *testing.T) {
+	// 1. FindXMLElement skips `>` and `/>` inside quoted attributes.
+	withQuotedAngles := `<datalist><dataitem note="a>b" trail="x/>" datatype="2" dataid="q0"><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem></datalist>`
+	e, ok := FindXMLElement(withQuotedAngles, "dataitem")
+	if !ok || !strings.Contains(e.Body(withQuotedAngles), "<fullmd5>") {
+		t.Fatalf("FindXMLElement failed on quoted > and />: ok=%v body=%q", ok, e.Body(withQuotedAngles))
+	}
+
+	// 2. CDATA-wrapped <recorditem> does NOT double-entity-decode inner user text
+	//    (`&lt;/datadesc&gt;` and `&lt;patinfo&gt;` stay text, and <recorditem> before
+	//    outer <title> does not let inner <recordinfo><title> shadow outer <title>).
+	fwd := `<msg><appmsg><type><![CDATA[19]]></type><recorditem><![CDATA[<recordinfo><title>Inner Title</title><datalist count="2">` +
+		`<dataitem datatype="1" dataid="t0"><sourcename>Alice</sourcename><datadesc>literal &lt;/datadesc&gt; and &lt;patinfo&gt; tag</datadesc></dataitem>` +
+		`<dataitem datatype="2" note="x/>" dataid="t1"><sourcename>Bob</sourcename><fullmd5>11112222333344445555666677778888</fullmd5></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem><title><![CDATA[Outer Bundle]]></title></appmsg></msg>`
+
+	decoded := decode(19<<32|49, fwd, "Alice", nil)
+	for _, want := range []string{
+		"[chat history] Outer Bundle (2 items)",
+		"literal </datadesc> and <patinfo> tag",
+		"[img:11112222333344445555666677778888]",
+	} {
+		if !strings.Contains(decoded.Content, want) {
+			t.Errorf("decoded forwarded record missing %q:\n%s", want, decoded.Content)
+		}
+	}
+	if atts := ExtractAttachments(Raw{LocalType: 19<<32 | 49, Body: fwd}); len(atts) != 1 || atts[0].ID != "11112222333344445555666677778888" {
+		t.Fatalf("ExtractAttachments on CDATA record = %+v", atts)
+	}
+
+	// 3. CDATA-wrapped subtype-6 file and subtype-36 mini program, plus quote reply
+	//    (`<type>57</type>`) quoting a short-video `<type>51</type><finderFeed>` card.
+	cdataFile := `<msg><appmsg><title><![CDATA[archive.tar.gz]]></title><type><![CDATA[6]]></type><appattach><totallen><![CDATA[1024]]></totallen><fileext><![CDATA[tar.gz]]></fileext></appattach></appmsg></msg>`
+	if fa, ok := ParseFileAttachment(49, cdataFile, nil); !ok || fa.Title != "archive.tar.gz" || fa.TotalLen != 1024 || fa.Ext != "tar.gz" {
+		t.Fatalf("ParseFileAttachment on CDATA file = %+v, %v", fa, ok)
+	}
+	if got := decode(49, cdataFile, "Alice", nil).Content; got != "[file] archive.tar.gz (1KB)" {
+		t.Errorf("decode CDATA file = %q", got)
+	}
+
+	sub36 := `<msg><appmsg><title><![CDATA[ Shop Page ]]></title><type>36</type><appname><![CDATA[Mall]]></appname><pagepath><![CDATA[/items/1]]></pagepath></appmsg></msg>`
+	if got := decode(36<<32|49, sub36, "Alice", nil).Content; !strings.Contains(got, "[mini program] Shop Page - Mall") {
+		t.Errorf("decode subtype-36 mini program = %q", got)
+	}
+
+	quoteWithFinder := `<msg><appmsg><type>57</type><refermsg><type>49</type><displayname>Bob</displayname><content><![CDATA[<msg><appmsg><title>Inner Clip</title><type>51</type><finderFeed><mediaList><media><mediaType>4</mediaType></media></mediaList></finderFeed></appmsg></msg>]]></content></refermsg><title><![CDATA[My reply]]></title></appmsg></msg>`
+	if HasMediaType(57<<32|49, quoteWithFinder, "video") {
+		t.Errorf("quote reply quoting finderFeed falsely matched --has video")
+	}
+	if got := decode(57<<32|49, quoteWithFinder, "Alice", nil).Content; !strings.Contains(got, "My reply") {
+		t.Errorf("quote reply with trailing <title> decoded to %q", got)
+	}
+}

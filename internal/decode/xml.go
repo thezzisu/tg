@@ -123,8 +123,8 @@ func (e Element) Body(s string) string { return s[e.BodyStart:e.BodyEnd] }
 // FindXMLElement finds the first `<tag>` or `<tag attr…>` element, closed
 // by the `</tag>` that balances it, so a nested element of the same name
 // stays inside its parent's body. A self-closing `<tag/>` has an empty
-// body. False when the element is missing or never closed. `>` inside
-// attribute values is not supported.
+// body. False when the element is missing or never closed. Quoted `>` inside
+// attribute values are skipped.
 func FindXMLElement(xml, tag string) (Element, bool) {
 	openStart, bodyStart := -1, 0
 	depth := 0
@@ -156,7 +156,7 @@ func FindXMLElement(xml, tag string) (Element, bool) {
 			from = nameEnd + 1
 		} else if strings.HasSuffix(xml[:at], "<") && hasNext &&
 			(next == '>' || next == '/' || next == ' ' || next == '\t' || next == '\n' || next == '\r') {
-			gt := strings.IndexByte(xml[nameEnd:], '>')
+			gt := findTagEnd(xml[nameEnd:])
 			if gt < 0 {
 				return Element{}, false
 			}
@@ -174,6 +174,28 @@ func FindXMLElement(xml, tag string) (Element, bool) {
 			depth++
 		}
 	}
+}
+
+// findTagEnd finds the closing `>` of an open tag tail, ignoring `>` characters
+// enclosed in single- or double-quoted attribute values.
+func findTagEnd(s string) int {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '>':
+			return i
+		}
+	}
+	return -1
 }
 
 // ExtractXMLElement is the trimmed, entity-decoded body of the first

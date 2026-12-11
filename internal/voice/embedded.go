@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/binary"
@@ -36,11 +37,51 @@ var loadWASMEngine = sync.OnceValues(func() (*wasmEngine, error) {
 	return &wasmEngine{rt: rt, mod: mod}, nil
 })
 
+func validateNativeSILKFraming(native []byte) error {
+	pos := 0
+	switch {
+	case bytes.HasPrefix(native, NativeVoiceHeader):
+		pos = len(NativeVoiceHeader)
+	case len(native) > 1 && bytes.HasPrefix(native[1:], NativeVoiceHeader):
+		pos = 1 + len(NativeVoiceHeader)
+	default:
+		return errors.New("missing SILK_V3 header")
+	}
+	frames := 0
+	for pos < len(native) {
+		if pos+2 > len(native) {
+			return errors.New("truncated SILK frame header")
+		}
+		n := int(int16(binary.LittleEndian.Uint16(native[pos : pos+2])))
+		pos += 2
+		if n == -1 {
+			break
+		}
+		if n < 0 {
+			return fmt.Errorf("invalid SILK frame length: %d", n)
+		}
+		if pos+n > len(native) {
+			return fmt.Errorf("truncated SILK frame payload: need %d bytes, have %d", n, len(native)-pos)
+		}
+		if n > 0 {
+			frames++
+		}
+		pos += n
+	}
+	if frames == 0 {
+		return errors.New("native voice stream contains no valid frames")
+	}
+	return nil
+}
+
 // DecodeNativeWAV decodes a native voice payload into a 24 kHz mono 16-bit PCM
 // WAV byte slice in memory using the embedded WebAssembly decoder.
 func DecodeNativeWAV(native []byte) ([]byte, error) {
 	if len(native) == 0 {
 		return nil, errors.New("native voice payload is empty")
+	}
+	if err := validateNativeSILKFraming(native); err != nil {
+		return nil, err
 	}
 	eng, err := loadWASMEngine()
 	if err != nil {

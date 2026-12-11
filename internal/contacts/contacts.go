@@ -202,6 +202,16 @@ type Roster struct {
 // A member without a contact identity makes the roster incomplete, which is
 // an error rather than a silently shorter list.
 func LoadRoster(conn *sqlcipher.Conn, room string) (Roster, error) {
+	return loadRosterMode(conn, room, true)
+}
+
+// LoadKnownMembers reads every member of room whose contact identity is synced
+// locally, skipping unidentified strangers so `--sender` lookup still succeeds.
+func LoadKnownMembers(conn *sqlcipher.Conn, room string) (Roster, error) {
+	return loadRosterMode(conn, room, false)
+}
+
+func loadRosterMode(conn *sqlcipher.Conn, room string, strict bool) (Roster, error) {
 	var roomID int64
 	var owner string
 	found, err := conn.QueryRow("SELECT id, owner FROM chat_room WHERE username = ?1", []any{room},
@@ -238,7 +248,7 @@ func LoadRoster(conn *sqlcipher.Conn, room string) (Roster, error) {
 	if err != nil {
 		return Roster{}, fmt.Errorf("Read group roster: %w", err)
 	}
-	if unidentified > 0 {
+	if strict && unidentified > 0 {
 		return Roster{}, fmt.Errorf("Group roster is incomplete: %d current member(s) have no contact identity", unidentified)
 	}
 	if strings.TrimSpace(owner) != "" {

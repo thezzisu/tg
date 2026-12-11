@@ -823,3 +823,62 @@ func TestForwardedVideoAndCoverLookupAndVerification(t *testing.T) {
 		t.Fatalf("Load tampered cover err = %v, want ErrVerificationMismatch", err)
 	}
 }
+
+func TestKeyRingRotationStrictV2PaddingWXGF4ByteStartCodeAndFileCatalog(t *testing.T) {
+	acct := paths.AccountIDPrefix + "rotuser"
+	k1 := KeysFor(1000001, acct)
+	k2 := KeysFor(2000002, acct)
+	jpg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x33}, 48)...)
+	v2WithK1 := v2File(k1, jpg[:20], jpg[20:36], jpg[36:])
+	v2WithK2 := v2File(k2, pngHead, []byte("mid"), []byte("tail"))
+
+	// 1. Wrong key must fail DecryptV2 with strict PKCS#7 padding error, never returning garbage.
+	if _, err := DecryptV2(v2WithK1, k2); err == nil {
+		t.Fatal("DecryptV2 accepted wrong key with invalid PKCS#7 padding")
+	}
+	// 2. DecryptV2Any decrypts files from both rotated keys in the same ring.
+	ring := []Keys{k2, k1}
+	dec1, err := DecryptV2Any(v2WithK1, ring)
+	if err != nil || !bytes.Equal(dec1.Data, jpg) {
+		t.Fatalf("DecryptV2Any(v2WithK1) = %v, len=%d", err, len(dec1.Data))
+	}
+	dec2, err := DecryptV2Any(v2WithK2, ring)
+	if err != nil || dec2.Format.Ext != "png" {
+		t.Fatalf("DecryptV2Any(v2WithK2) = %+v, %v", dec2.Format, err)
+	}
+
+	// 3. WXGFPartition with 4-byte 00 00 00 01 start code + HEVC VPS NAL header (0x40)
+	//    must NOT self-overlap at offset+1 as 3-byte 00 00 01 with shifted length.
+	hevcVPS := []byte{0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff}
+	wxgf := append([]byte("wxgf\x0c\x00\x00\x00"), make([]byte, 4)...)
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(hevcVPS)))
+	wxgf = append(wxgf, lenBuf[:]...)
+	wxgf = append(wxgf, hevcVPS...)
+	wxgf = append(wxgf, make([]byte, 4096)...) // trailing alpha/padding partition so (len<<8) would still fit!
+	gotPart, err := WXGFPartition(wxgf)
+	if err != nil || !bytes.Equal(gotPart, hevcVPS) {
+		t.Fatalf("WXGFPartition = len %d (%v), want exact %d-byte HEVC VPS stream", len(gotPart), err, len(hevcVPS))
+	}
+
+	// 4. FileCatalog handles multi-dot `<fileext>tar.gz</fileext>` and refuses to
+	//    cross-assign another month's file when MD5, StoredName, and Size are all absent.
+	base := t.TempDir()
+	session := paths.AccountIDPrefix + "catpeer"
+	aprilDir := filepath.Join(base, "msg", "attach", md5Hex(session), "2026-04", "F")
+	if err := os.MkdirAll(aprilDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tarPath := writeSample(t, aprilDir, "backup.tar.gz", []byte("tgz-payload-bytes"))
+	writeSample(t, aprilDir, "monthly.pdf", []byte("%PDF-april"))
+
+	cat := NewFileCatalog(base, session)
+	resTar := cat.Resolve(FileSpec{Title: "backup.tar.gz", Ext: "tar.gz", Size: 17, Month: "2026-04"})
+	if resTar.Status != FileMatched || resTar.Path != tarPath {
+		t.Fatalf("Resolve(tar.gz) = %+v, want %s", resTar, tarPath)
+	}
+	resWrongMonth := cat.Resolve(FileSpec{Title: "monthly.pdf", Ext: "pdf", Month: "2026-03"})
+	if resWrongMonth.Status != FileMissing {
+		t.Fatalf("Resolve(wrong month without size/md5) = %+v, want FileMissing", resWrongMonth)
+	}
+}

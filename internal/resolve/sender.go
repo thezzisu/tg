@@ -53,9 +53,9 @@ func LoadGroupNames(conn *sqlcipher.Conn, session SessionRef) (GroupNames, error
 	if err != nil {
 		return GroupNames{}, err
 	}
-	roster, err := contacts.LoadRoster(conn, session.Username)
+	roster, err := contacts.LoadKnownMembers(conn, session.Username)
 	if err != nil {
-		return GroupNames{}, err
+		return GroupNames{Cards: cards}, nil
 	}
 	members := make(map[string]bool, len(roster.Usernames))
 	for _, u := range roster.Usernames {
@@ -111,7 +111,7 @@ func ResolveSender(st *store.Store, value string, book contacts.Book, group Grou
 		return SenderFilter{}, fmt.Errorf("Sender '%s' matches several accounts: %s; pass one account id", value, strings.Join(listed, ", "))
 	}
 
-	for _, label := range st.MessageShards() {
+	for _, label := range st.SessionShards() {
 		ids, err := shardKnows(st, label, value)
 		if err != nil {
 			return SenderFilter{}, err
@@ -201,11 +201,17 @@ type Message struct {
 // LocalID/HasLocalID before calling.
 func (c Chat) Decode(row msgdb.Row, bucket tgtime.Bucket) Message {
 	fallback := c.DisplayName
-	if row.Sender != "" && row.Sender != c.Session.Username {
+	if c.Session.IsGroup() {
+		if row.Sender == "" || IsSelf(row.Sender, c.Account) {
+			fallback = SelfName
+		} else {
+			fallback = c.Names.Sender(row.Sender)
+		}
+	} else if row.Sender != "" && row.Sender != c.Session.Username {
 		fallback = SelfName
 	}
 	var voiceID int64
-	if row.LocalType == int64(decode.TypeVoice) && row.HasLocalID && row.LocalID > 0 {
+	if decode.TypeOf(row.LocalType) == decode.TypeVoice && row.HasLocalID && row.LocalID > 0 {
 		voiceID = row.LocalID
 	}
 	m := decode.Decode(decode.Raw{LocalType: row.LocalType, Body: row.Body, Packed: row.Packed, VoiceID: voiceID},
@@ -215,6 +221,12 @@ func (c Chat) Decode(row msgdb.Row, bucket tgtime.Bucket) Message {
 	case m.Type.IsSystem():
 	case row.Sender == "" && !c.Session.IsGroup():
 		out.SenderID = c.Session.Username
+	case row.Sender == "" && c.Session.IsGroup():
+		if prefixSender, _ := decode.ParseSenderPrefix(row.Body); prefixSender != "" {
+			out.SenderID = prefixSender
+		} else if c.Account != "" {
+			out.SenderID = c.Account
+		}
 	default:
 		out.SenderID = row.Sender
 	}

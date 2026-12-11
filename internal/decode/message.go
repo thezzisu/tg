@@ -446,7 +446,7 @@ func safeXMLTag(xml, tag string) (string, bool) {
 }
 
 func cleanSummaryField(v string) (string, bool) {
-	v = trimSpace(v)
+	v = trimSpace(StripCDATA(v))
 	if v == "" || containsInternalXMLMarker(v) {
 		return "", false
 	}
@@ -569,14 +569,14 @@ func decodeLinkContent(content string, packed []byte, ctx Ctx) string {
 	return decodeAppCardFallback(subType, "card", content)
 }
 
-// appMessageType is the first `<type>` as a number, 0 when absent. Some
+// appMessageType is the outer `<type>` as a number, 0 when absent. Some
 // clients wrap it in CDATA, as they do every other appmsg field.
 func appMessageType(content string) int64 {
-	v, ok := ExtractXMLTag(content, "type")
+	v, ok := ExtractXMLTag(outerAppMsgXML(content), "type")
 	if !ok {
 		return 0
 	}
-	n, err := strconv.ParseInt(StripCDATA(v), 10, 64)
+	n, err := strconv.ParseInt(trimSpace(StripCDATA(v)), 10, 64)
 	if err != nil {
 		return 0
 	}
@@ -709,25 +709,55 @@ type chatHistoryItem struct {
 // input from exhausting the stack.
 const maxChatHistoryDepth = 32
 
+// extractRecordItemXML returns the inner `<recordinfo>` XML of `<recorditem>`
+// together with the surrounding head/tail slices. CDATA-wrapped `<recorditem>`
+// bodies are already raw XML and must NOT be entity-decoded prematurely (which
+// would turn user-authored `&lt;/datadesc&gt;` inside leaf tags into markup).
+func extractRecordItemXML(xml string) (record, head, tail string, ok bool) {
+	recElem, found := FindXMLElement(xml, "recorditem")
+	if !found {
+		return "", xml, "", false
+	}
+	head, tail = xml[:recElem.Start], xml[recElem.End:]
+	raw := strings.TrimSpace(recElem.Body(xml))
+	if raw == "" {
+		return "", head, tail, false
+	}
+	if strings.HasPrefix(raw, "<![CDATA[") && strings.HasSuffix(raw, "]]>") {
+		inner := strings.TrimSpace(StripCDATA(raw))
+		return inner, head, tail, inner != ""
+	}
+	inner := strings.TrimSpace(StripCDATA(DecodeXMLEntities(raw)))
+	return inner, head, tail, inner != ""
+}
+
 func decodeChatHistoryContent(content string, ctx Ctx) string {
-	title, ok := ExtractXMLTag(content, "title")
+	record, head, tail, hasRecord := extractRecordItemXML(content)
+	var items []chatHistoryItem
+	if hasRecord {
+		items = parseChatHistoryItems(record, ctx, 0)
+	}
+	title, ok := ownTag(head, tail, "title")
 	if !ok {
 		title = "Chat History"
 	}
-	var items []chatHistoryItem
-	if record, ok := ExtractXMLElement(content, "recorditem"); ok {
-		items = parseChatHistoryItems(StripCDATA(record), ctx, 0)
-	}
-	return renderChatHistory(title, items, func() (string, bool) { return ExtractXMLTag(content, "des") }, ctx)
+	return renderChatHistory(title, items, func() (string, bool) { return ownTag(head, tail, "des") }, ctx)
 }
 
 // ownTag reads a tag from around a nested element, so the nested element's
 // fields cannot shadow the outer ones.
 func ownTag(head, tail, tag string) (string, bool) {
 	if v, ok := ExtractXMLTag(head, tag); ok {
-		return v, true
+		if v = trimSpace(StripCDATA(v)); v != "" {
+			return v, true
+		}
 	}
-	return ExtractXMLTag(tail, tag)
+	if v, ok := ExtractXMLTag(tail, tag); ok {
+		if v = trimSpace(StripCDATA(v)); v != "" {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // decodeNestedChatHistory expands a `<recordinfo>` nested in a forwarded
@@ -838,6 +868,7 @@ func needsTimestamp(b tgtime.Bucket) bool {
 
 func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool, ctx Ctx, depth int) string {
 	if desc, ok := ExtractXMLTag(itemXML, "datadesc"); ok {
+		desc = StripCDATA(desc)
 		isStructuredMedia := hasDatatype && (datatype == 3 || datatype == 4 || datatype == 15 || datatype == 37)
 		if !isStructuredMedia || strings.Contains(desc, "<recordinfo") {
 			return decodeEmbeddedHistoryText(desc, ctx, depth)
@@ -847,6 +878,7 @@ func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool,
 	if !ok {
 		title, _ = ExtractXMLTag(itemXML, "title")
 	}
+	title = trimSpace(StripCDATA(title))
 
 	if hasDatatype {
 		switch datatype {
@@ -1079,11 +1111,11 @@ func forwardedRecordXML(localType int64, rawBody string) (string, bool) {
 	if !strings.HasPrefix(trimStart(appXML), "<") || IsPatAppMessage(appXML) || appMessageType(appXML) != 19 {
 		return "", false
 	}
-	record, ok := ExtractXMLElement(appXML, "recorditem")
+	record, _, _, ok := extractRecordItemXML(appXML)
 	if !ok {
 		return "", false
 	}
-	return StripCDATA(record), true
+	return record, true
 }
 
 func extractInternalAppMsgXML(content string) (string, bool) {
@@ -1254,14 +1286,15 @@ func appendChatHistoryLine(out *strings.Builder, line string) {
 }
 
 func decodeQuoteContent(content string, ctx Ctx) string {
-	reply, _ := safeXMLTag(content, "title")
-	// The quoted body stays entity-escaped until its own `<content>` is read:
-	// decoding the whole `<refermsg>` first would expose the quoted message's
-	// own `<type>` and `<content>` tags to the field lookups below.
+	outer := content
 	quoted := ""
+	// The quoted body stays entity-escaped until its own `<content>` is read:
+	// cut `<refermsg>` out before reading the outer reply's `<title>`.
 	if e, ok := FindXMLElement(content, "refermsg"); ok {
+		outer = content[:e.Start] + content[e.End:]
 		quoted = decodeRefermsgContent(e.Body(content), ctx)
 	}
+	reply, _ := safeXMLTag(outer, "title")
 	switch {
 	case quoted != "" && reply != "":
 		return "> " + quoted + "\n " + reply

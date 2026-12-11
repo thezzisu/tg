@@ -97,6 +97,12 @@ func imageMIME(ext string) (string, bool) {
 		return "image/gif", true
 	case "webp":
 		return "image/webp", true
+	case "bmp":
+		return "image/bmp", true
+	case "avif":
+		return "image/avif", true
+	case "heic":
+		return "image/heic", true
 	}
 	return "", false
 }

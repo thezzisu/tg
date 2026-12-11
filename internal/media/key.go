@@ -26,18 +26,34 @@ type Keys struct {
 	XOR byte
 }
 
-// maxVerifySamples is how many V2 files are checked per candidate code. A
-// wrong key matches a 2-byte image signature about once in 65536 blocks, so
-// a few samples separate the codes.
-const maxVerifySamples = 4
+// maxVerifySamples caps how many V2 files are sampled across a batch to rank
+// kvcomm codes. Sampling is strided across the whole slice so rotated keys in
+// newer months are represented alongside older months.
+const maxVerifySamples = 16
 
-// FindKeys derives the media keys of the account whose media base is base.
-// samples are cached files the caller is about to decrypt; the V2 files
-// among them decide which kvcomm code is the live one.
+// FindKeys derives the primary media key of the account whose media base is base.
 func FindKeys(e env.Env, base string, samples []string) (Keys, error) {
+	ring, err := findKeyRingMode(e, base, samples, true)
+	if err != nil {
+		return Keys{}, err
+	}
+	return ring[0], nil
+}
+
+// FindKeyRing derives all candidate V2 media keys from the account's kvcomm
+// statistics, ordered from highest sample-verification score to lowest (ties
+// broken by smallest code). When sampled files carry non-magic payloads (such
+// as V2-wrapped AES-CBC stickers) or belong to an evicted code, all candidate
+// keys are still returned so per-file DecryptV2Any PKCS#7 verification can
+// match each file's key.
+func FindKeyRing(e env.Env, base string, samples []string) ([]Keys, error) {
+	return findKeyRingMode(e, base, samples, false)
+}
+
+func findKeyRingMode(e env.Env, base string, samples []string, requireSampleMatch bool) ([]Keys, error) {
 	account := paths.AccountID(base)
 	if account == "" {
-		return Keys{}, fmt.Errorf("cannot determine clean account id from path: %s", base)
+		return nil, fmt.Errorf("cannot determine clean account id from path: %s", base)
 	}
 	candidates := paths.KVCommCandidateDirsForAccount(e.Home, base)
 	var existing []string
@@ -54,17 +70,17 @@ func FindKeys(e env.Env, base string, samples []string) (Keys, error) {
 		}
 	}
 	if len(existing) == 0 {
-		return Keys{}, fmt.Errorf("kvcomm directory not found at %s", strings.Join(candidates, ", "))
+		return nil, fmt.Errorf("kvcomm directory not found at %s", strings.Join(candidates, ", "))
 	}
 	slices.Sort(codes)
 	codes = slices.Compact(codes)
 	if len(codes) == 0 {
 		if firstErr != nil {
-			return Keys{}, firstErr
+			return nil, firstErr
 		}
-		return Keys{}, fmt.Errorf("no key_<code>_*.statistic file found in %s", strings.Join(existing, ", "))
+		return nil, fmt.Errorf("no key_<code>_*.statistic file found in %s", strings.Join(existing, ", "))
 	}
-	return selectKeysFromCodes(codes, strings.Join(existing, ", "), account, samples)
+	return rankKeysFromCodes(codes, strings.Join(existing, ", "), account, samples, requireSampleMatch)
 }
 
 // SelectKeys picks the kvcomm code whose derived key decrypts the samples.
@@ -80,22 +96,35 @@ func SelectKeys(kvcommDir, accountID string, samples []string) (Keys, error) {
 	if err != nil {
 		return Keys{}, err
 	}
-	return selectKeysFromCodes(codes, kvcommDir, accountID, samples)
-}
-
-func selectKeysFromCodes(codes []uint64, label, accountID string, samples []string) (Keys, error) {
-	heads, err := readV2Heads(samples)
+	ring, err := rankKeysFromCodes(codes, kvcommDir, accountID, samples, true)
 	if err != nil {
 		return Keys{}, err
 	}
+	return ring[0], nil
+}
+
+func rankKeysFromCodes(codes []uint64, label, accountID string, samples []string, requireSampleMatch bool) ([]Keys, error) {
+	heads, err := readV2Heads(samples)
+	if err != nil {
+		return nil, err
+	}
 	if len(heads) == 0 {
 		if len(codes) > 1 {
-			logx.Warnf("%d media key codes found and no V2 media to verify them; using the smallest", len(codes))
+			logx.Warnf("%d media key codes found and no V2 media to verify them; using the smallest first", len(codes))
 		}
-		return KeysFor(codes[0], accountID), nil
+		ring := make([]Keys, len(codes))
+		for i, code := range codes {
+			ring[i] = KeysFor(code, accountID)
+		}
+		return ring, nil
 	}
-	best, bestScore := Keys{}, 0
-	for _, code := range codes {
+	type scored struct {
+		key   Keys
+		score int
+	}
+	ranked := make([]scored, len(codes))
+	bestScore := 0
+	for i, code := range codes {
 		k := KeysFor(code, accountID)
 		score := 0
 		for _, h := range heads {
@@ -103,14 +132,29 @@ func selectKeysFromCodes(codes []uint64, label, accountID string, samples []stri
 				score++
 			}
 		}
+		ranked[i] = scored{key: k, score: score}
 		if score > bestScore {
-			best, bestScore = k, score
+			bestScore = score
 		}
 	}
 	if bestScore == 0 {
-		return Keys{}, fmt.Errorf("none of the %d media key codes in %s decrypts the cached media (%d V2 files checked)", len(codes), label, len(heads))
+		if requireSampleMatch {
+			return nil, fmt.Errorf("none of the %d media key codes in %s decrypts the cached media (%d V2 files checked)", len(codes), label, len(heads))
+		}
+		ring := make([]Keys, len(codes))
+		for i, code := range codes {
+			ring[i] = KeysFor(code, accountID)
+		}
+		return ring, nil
 	}
-	return best, nil
+	slices.SortStableFunc(ranked, func(a, b scored) int {
+		return b.score - a.score
+	})
+	ring := make([]Keys, len(ranked))
+	for i, r := range ranked {
+		ring[i] = r.key
+	}
+	return ring, nil
 }
 
 // KeysFor derives the keys for one kvcomm code.
@@ -160,13 +204,36 @@ func kvcommCode(name string) (uint64, bool) {
 	return code, err == nil
 }
 
-// readV2Heads returns the first AES block of each V2 sample, up to
-// maxVerifySamples. Files too short to hold one block are skipped; export
-// reports them when it decrypts.
+// readV2Heads samples up to maxVerifySamples V2 first-AES-blocks across
+// samples, striding evenly when samples is large so both older and newer months
+// contribute to key ranking.
 func readV2Heads(samples []string) ([][aes.BlockSize]byte, error) {
+	if len(samples) == 0 {
+		return nil, nil
+	}
+	order := make([]int, 0, len(samples))
+	if len(samples) <= maxVerifySamples {
+		for i := range samples {
+			order = append(order, i)
+		}
+	} else {
+		seen := make([]bool, len(samples))
+		for k := 0; k < maxVerifySamples; k++ {
+			idx := k * (len(samples) - 1) / (maxVerifySamples - 1)
+			if !seen[idx] {
+				seen[idx] = true
+				order = append(order, idx)
+			}
+		}
+		for i := range samples {
+			if !seen[i] {
+				order = append(order, i)
+			}
+		}
+	}
 	var heads [][aes.BlockSize]byte
-	for _, p := range samples {
-		buf, err := readPrefix(p, v2HeaderLen+aes.BlockSize)
+	for _, idx := range order {
+		buf, err := readPrefix(samples[idx], v2HeaderLen+aes.BlockSize)
 		if err != nil {
 			return nil, err
 		}

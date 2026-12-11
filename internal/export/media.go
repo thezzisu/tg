@@ -1,10 +1,12 @@
 package export
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -223,8 +225,17 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 		plan.total++
 		return o
 	}
+	usedStems := map[string]bool{}
 	addJob := func(j mediaJob) {
 		j.index = len(plan.jobs) + 1
+		if j.stem != "" {
+			stem := j.stem
+			for n := 2; usedStems[strings.ToLower(stem)]; n++ {
+				stem = fmt.Sprintf("%s_%d", j.stem, n)
+			}
+			j.stem = stem
+			usedStems[strings.ToLower(stem)] = true
+		}
 		j.order = nextOrder()
 		plan.jobs = append(plan.jobs, j)
 	}
@@ -262,7 +273,7 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 			}
 			switch a.Kind {
 			case decode.AttachmentImage:
-				if a.ID != "" && fileSafeID(a.ID) {
+				if media.IsMediaID(a.ID) {
 					forwardedImagesByID[a.ID] = append(forwardedImagesByID[a.ID], media.ForwardedRef{
 						Kind:      media.ForwardedImageKind,
 						RecordDir: recordDir,
@@ -347,10 +358,20 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 				continue
 			}
 
-			if a.ID == "" || !fileSafeID(a.ID) || seenImages[a.ID] {
+			if a.ID == "" || !fileSafeID(a.ID) {
 				continue
 			}
-			seenImages[a.ID] = true
+			imgDedupKey := a.ID
+			imgStem := a.ID
+			if !media.IsMediaID(a.ID) {
+				slotTag := strings.ReplaceAll(a.Slot, "_", "-")
+				imgDedupKey = fmt.Sprintf("fwd_img_%d_%s_%s", msgIdx, a.Slot, a.ID)
+				imgStem = fmt.Sprintf("%s_Image_m%d_%s_%s", decode.SanitizeFilename(username), msgIdx+1, slotTag, a.ID)
+			}
+			if seenImages[imgDedupKey] {
+				continue
+			}
+			seenImages[imgDedupKey] = true
 			prov := provenance{
 				Category:          "image",
 				MessageIndex:      msgIdx,
@@ -365,11 +386,29 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 				addSkipped(MediaMissing, missingErr, prov)
 				continue
 			}
+			refs := forwardedImagesByID[a.ID]
+			if !media.IsMediaID(a.ID) {
+				recordDir := m.recordDir
+				if recordDir == "" {
+					recordDir = decode.ExtractRecordDir(m.packed)
+				}
+				refs = []media.ForwardedRef{{
+					Kind:      media.ForwardedImageKind,
+					RecordDir: recordDir,
+					LocalID:   m.localID,
+					Month:     messageMonth(m),
+					Slot:      a.Slot,
+					DataSize:  a.DataSize,
+					ThumbSize: a.ThumbSize,
+					FullMD5:   a.FullMD5,
+					ThumbMD5:  a.ThumbFullMD5,
+				}}
+			}
 			var cands []string
 			var mcands []mediaCandidate
 			seenCand := map[string]bool{}
 			allFallback := true
-			for _, loc := range src.cache.FindAllForwarded(forwardedImagesByID[a.ID], media.Original) {
+			for _, loc := range src.cache.FindAllForwarded(refs, media.Original) {
 				if seenCand[loc.Path] {
 					continue
 				}
@@ -406,7 +445,7 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 				cands:       mcands,
 				allFallback: allFallback,
 				category:    media.Image,
-				stem:        a.ID,
+				stem:        imgStem,
 				prov:        prov,
 			})
 		}
@@ -606,12 +645,13 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 			}
 			if !a.Forwarded {
 				info := a.Sticker
-				if info.MD5 == "" {
+				stickerMD5 := a.FullMD5
+				if stickerMD5 == "" {
 					continue
 				}
 				dedupKey := a.ID
 				if dedupKey == "" {
-					dedupKey = info.MD5
+					dedupKey = stickerMD5
 				}
 				if seenStickers[dedupKey] {
 					continue
@@ -622,20 +662,25 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 					MessageIndex: msgIdx,
 					LocalID:      m.localID,
 					Timestamp:    m.Timestamp,
-					MediaID:      info.MD5,
+					MediaID:      stickerMD5,
 					ExpectedSize: a.DataSize,
 				}
 				if !src.ok {
 					addSkipped(MediaMissing, missingErr, prov)
 					continue
 				}
-				if p, ok := media.FindCachedSticker(src.base, info.MD5); ok {
+				p, ok := media.FindCachedSticker(src.base, stickerMD5)
+				if !ok && info.ExternMD5 != "" && info.ExternMD5 != stickerMD5 {
+					p, ok = media.FindCachedSticker(src.base, info.ExternMD5)
+				}
+				if ok {
 					addJob(mediaJob{
 						kind:     jobSticker,
 						srcs:     []string{p},
+						cands:    []mediaCandidate{{path: p, wantSize: a.DataSize, wantMD5: stickerMD5, altMD5: info.ExternMD5}},
 						sticker:  info,
 						wantSize: a.DataSize,
-						wantMD5:  info.MD5,
+						wantMD5:  stickerMD5,
 						prov:     prov,
 					})
 				} else {
@@ -645,8 +690,8 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 			}
 
 			dedupKey := a.ID
-			if dedupKey == "" {
-				dedupKey = fmt.Sprintf("fwd_sticker_%d_%s", msgIdx, a.Slot)
+			if !media.IsMediaID(dedupKey) {
+				dedupKey = fmt.Sprintf("fwd_sticker_%d_%s_%s", msgIdx, a.Slot, a.ID)
 			}
 			if seenStickers[dedupKey] {
 				continue
@@ -830,15 +875,16 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 }
 
 func forwardedVideoStemsFromAttachment(a decode.Attachment, username string, msgIdx int) (videoStem, coverStem string) {
+	slotTag := strings.ReplaceAll(a.Slot, "_", "-")
 	switch {
-	case a.FullMD5 != "" && fileSafeID(a.FullMD5):
+	case media.IsMediaID(a.FullMD5):
 		videoStem = a.FullMD5
 	case a.DataID != "" && fileSafeID(a.DataID):
-		videoStem = a.DataID
+		videoStem = fmt.Sprintf("%s_Video_%d_m%d_%s_%s", decode.SanitizeFilename(username), a.DataType, msgIdx+1, slotTag, a.DataID)
 	default:
-		videoStem = fmt.Sprintf("%s_Video_%d_m%d_%s", decode.SanitizeFilename(username), a.DataType, msgIdx+1, strings.ReplaceAll(a.Slot, "_", "-"))
+		videoStem = fmt.Sprintf("%s_Video_%d_m%d_%s", decode.SanitizeFilename(username), a.DataType, msgIdx+1, slotTag)
 	}
-	if a.ThumbFullMD5 != "" && fileSafeID(a.ThumbFullMD5) && a.ThumbFullMD5 != videoStem {
+	if media.IsMediaID(a.ThumbFullMD5) && a.ThumbFullMD5 != videoStem {
 		coverStem = a.ThumbFullMD5
 	} else {
 		coverStem = videoStem + "_cover"
@@ -934,7 +980,7 @@ func exportMedia(e env.Env, src mediaSources, plan mediaPlan, dir, username stri
 		return all
 	}
 
-	var keys *media.Keys
+	var keyRing []media.Keys
 	var samples []string
 	needKeys := false
 	for _, j := range plan.jobs {
@@ -944,10 +990,10 @@ func exportMedia(e env.Env, src mediaSources, plan mediaPlan, dir, username stri
 		}
 	}
 	if needKeys {
-		if k, err := media.FindKeys(e, src.base, samples); err != nil {
+		if ring, err := media.FindKeyRing(e, src.base, samples); err != nil {
 			logx.Warnf("Cannot derive media decryption keys: %v", err)
 		} else {
-			keys = &k
+			keyRing = ring
 		}
 	}
 	ffmpeg := sync.OnceValues(func() (string, error) { return media.FFmpegPath(e) })
@@ -955,11 +1001,11 @@ func exportMedia(e env.Env, src mediaSources, plan mediaPlan, dir, username stri
 	workers := par.Jobs(jobCount, 8)
 	outcomes := par.Map(plan.jobs, workers, func(j mediaJob) MediaOutcome {
 		if j.kind == jobSticker {
-			o := exportSticker(j, dir, username, keys, ffmpeg)
+			o := exportSticker(j, dir, username, keyRing, ffmpeg)
 			o.sticker = true
 			return o
 		}
-		return exportCachedJob(j, dir, keys, ffmpeg)
+		return exportCachedJob(j, dir, keyRing, ffmpeg)
 	})
 
 	convertJPEGs(outcomes, ffmpeg, workers)
@@ -1005,28 +1051,33 @@ func jobCandidates(j mediaJob) []mediaCandidate {
 	return out
 }
 
-func exportCachedJob(j mediaJob, dir string, keys *media.Keys, ffmpeg func() (string, error)) MediaOutcome {
+func exportCachedJob(j mediaJob, dir string, ring []media.Keys, ffmpeg func() (string, error)) MediaOutcome {
 	cands := jobCandidates(j)
 	var firstErr error
 	sawSkippedEncrypted := false
+	allMismatch := true
 	for idx, cand := range cands {
 		src := cand.path
 		var c media.CachedExport
 		var err error
 		switch {
 		case j.kind == jobForwardedVideo || j.category == media.Video:
-			c, err = media.ExportCachedVideoVerified(src, dir, j.stem, keys, cand.wantSize, cand.altSize, cand.wantMD5, cand.altMD5)
+			c, err = media.ExportCachedVideoWithRing(src, dir, j.stem, ring, cand.wantSize, cand.altSize, cand.wantMD5, cand.altMD5)
 		case j.category == media.Image:
-			c, err = media.ExportCachedImageBounds(src, dir, j.stem, keys, cand.wantSize, cand.altSize, cand.wantMD5, cand.altMD5)
+			c, err = media.ExportCachedImageWithRing(src, dir, j.stem, ring, cand.wantSize, cand.altSize, cand.wantMD5, cand.altMD5)
 		default:
-			c, err = media.ExportCached(src, dir, j.stem, keys)
+			c, err = media.ExportCachedWithRing(src, dir, j.stem, ring)
 		}
 		if err != nil {
+			if !errors.Is(err, media.ErrVerificationMismatch) {
+				allMismatch = false
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
+		allMismatch = false
 		if c.Kind == media.SkippedEncrypted {
 			sawSkippedEncrypted = true
 			continue
@@ -1066,7 +1117,7 @@ func exportCachedJob(j mediaJob, dir string, keys *media.Keys, ffmpeg func() (st
 	if sawSkippedEncrypted && firstErr == nil {
 		return outcomeFrom(j.index, MediaSkippedEncrypted, "", errors.New("media decryption keys are unavailable"), j.prov)
 	}
-	if j.allFallback && errors.Is(firstErr, media.ErrVerificationMismatch) {
+	if j.allFallback && allMismatch && errors.Is(firstErr, media.ErrVerificationMismatch) {
 		return outcomeFrom(0, MediaMissing, "", errors.New("not in the local cache"), j.prov)
 	}
 	return outcomeFrom(j.index, MediaFailed, "", firstErr, j.prov)
@@ -1099,9 +1150,8 @@ func convertJPEGs(outcomes []MediaOutcome, ffmpeg func() (string, error), jobs i
 }
 
 // exportSticker writes a cached sticker as `<user>_Sticker_47_NNNN.<ext>`,
-// supporting plain, V2-wrapped, AES-128-CBC encrypted, and WXGF HEVC stickers
-// across one or more candidate paths.
-func exportSticker(j mediaJob, dir, username string, keys *media.Keys, ffmpeg func() (string, error)) MediaOutcome {
+// delegating decryption and bounds verification to media.DecodeStickerBytes.
+func exportSticker(j mediaJob, dir, username string, ring []media.Keys, ffmpeg func() (string, error)) MediaOutcome {
 	cands := jobCandidates(j)
 	var firstErr error
 	sawSkippedEncrypted := false
@@ -1130,7 +1180,7 @@ func exportSticker(j mediaJob, dir, username string, keys *media.Keys, ffmpeg fu
 
 	for _, cand := range cands {
 		src := cand.path
-		data, err := os.ReadFile(src)
+		fileData, err := os.ReadFile(src)
 		if err != nil {
 			allMismatch = false
 			if firstErr == nil {
@@ -1138,45 +1188,24 @@ func exportSticker(j mediaJob, dir, username string, keys *media.Keys, ffmpeg fu
 			}
 			continue
 		}
-		rawBytes := data
-		if media.IsV2(data) {
-			if keys == nil {
-				allMismatch = false
-				sawSkippedEncrypted = true
-				continue
-			}
-			dec, derr := media.DecryptV2(data, *keys)
-			if derr != nil {
-				allMismatch = false
-				if firstErr == nil {
-					firstErr = derr
-				}
-				continue
-			}
-			data, rawBytes = dec.Data, dec.Data
+		plainBytes, ext, skippedEnc, derr := media.DecodeStickerBytesMulti(
+			filepath.Base(src), fileData, ring, j.sticker.AESKey, cand.wantSize, cand.wantMD5, cand.altMD5,
+		)
+		if skippedEnc {
+			allMismatch = false
+			sawSkippedEncrypted = true
+			continue
 		}
-		ext := media.DetectExt(data)
-		plainBytes := data
-		if ext == "bin" && j.sticker.AESKey != "" {
-			if plain, ok := media.DecryptStickerCBC(data, j.sticker.AESKey); ok {
-				if pExt := media.DetectExt(plain); pExt != "bin" {
-					plainBytes, ext = plain, pExt
-				}
+		if derr != nil {
+			if !errors.Is(derr, media.ErrVerificationMismatch) {
+				allMismatch = false
 			}
-		}
-		if err := media.VerifyStickerBounds(filepath.Base(src), rawBytes, plainBytes, cand.wantSize, cand.wantMD5); err != nil {
 			if firstErr == nil {
-				firstErr = err
+				firstErr = derr
 			}
 			continue
 		}
 		allMismatch = false
-		if ext == "bin" {
-			if firstErr == nil {
-				firstErr = errors.New("cached sticker could not be decoded")
-			}
-			continue
-		}
 		out, werr := write(plainBytes, ext)
 		if werr != nil {
 			if firstErr == nil {
@@ -1199,14 +1228,22 @@ func exportSticker(j mediaJob, dir, username string, keys *media.Keys, ffmpeg fu
 	return outcomeFrom(j.index, MediaFailed, "", firstErr, j.prov)
 }
 
-// exportVoices saves the chat's top-level and forwarded voice messages,
-// numbered from start.
+// exportVoices saves the chat's top-level voices across every media_N.db shard
+// and forwarded voice messages from Rec/<dir>/, numbered from start.
 func exportVoices(e env.Env, st *store.Store, src mediaSources, username, dir string, start int, msgs []message) ([]MediaOutcome, error) {
-	voiceMsgByLocalID := map[int64]int{}
+	type voiceTimeKey struct {
+		localID    int64
+		createTime int64
+	}
+	voiceMsgByTime := map[voiceTimeKey]int{}
+	voiceMsgByID := map[int64][]int{}
 	for idx, m := range msgs {
 		for _, a := range messageAttachments(m) {
 			if !a.Forwarded && a.Kind == decode.AttachmentVoice && m.localID > 0 {
-				voiceMsgByLocalID[m.localID] = idx
+				if m.Timestamp > 0 {
+					voiceMsgByTime[voiceTimeKey{localID: m.localID, createTime: m.Timestamp}] = idx
+				}
+				voiceMsgByID[m.localID] = append(voiceMsgByID[m.localID], idx)
 			}
 		}
 	}
@@ -1225,12 +1262,13 @@ func exportVoices(e env.Env, st *store.Store, src mediaSources, username, dir st
 		return dec
 	}
 
-	const mediaDB = "message/media_0.db"
+	mediaShards := st.MediaShards()
 	var out []MediaOutcome
+	exportedMsgIdx := map[int]bool{}
 	exportedLocalIDs := map[int64]bool{}
 	nextIndex := start
 
-	if !st.Has(mediaDB) {
+	if len(mediaShards) == 0 {
 		logx.Warnf("Voice media database not found; cached voice export skipped")
 		for idx, m := range msgs {
 			for _, a := range messageAttachments(m) {
@@ -1246,22 +1284,69 @@ func exportVoices(e env.Env, st *store.Store, src mediaSources, username, dir st
 			}
 		}
 	} else {
-		conn, err := st.Open(mediaDB)
-		if err != nil {
-			return nil, err
+		var rows []voice.Row
+		for _, shard := range mediaShards {
+			conn, err := st.Open(shard)
+			if err != nil {
+				return nil, err
+			}
+			part, err := voice.LoadRows(conn, username)
+			conn.Close()
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, part...)
 		}
-		rows, err := voice.LoadRows(conn, username)
-		conn.Close()
-		if err != nil {
-			return nil, err
+		slices.SortStableFunc(rows, func(a, b voice.Row) int {
+			if c := cmp.Compare(a.CreateTime, b.CreateTime); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.LocalID, b.LocalID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.SvrID, b.SvrID)
+		})
+		rows = slices.CompactFunc(rows, func(a, b voice.Row) bool {
+			if a.SvrID > 0 && b.SvrID > 0 && a.SvrID == b.SvrID {
+				return true
+			}
+			return a.CreateTime == b.CreateTime && a.LocalID == b.LocalID && a.SvrID == b.SvrID
+		})
+
+		matchVoiceMsg := func(row voice.Row) int {
+			if row.CreateTime > 0 {
+				if idx, ok := voiceMsgByTime[voiceTimeKey{localID: row.LocalID, createTime: row.CreateTime}]; ok && !exportedMsgIdx[idx] {
+					return idx
+				}
+			}
+			if cands := voiceMsgByID[row.LocalID]; len(cands) == 1 && !exportedMsgIdx[cands[0]] {
+				return cands[0]
+			}
+			return -1
 		}
+
 		for _, row := range rows {
-			index := nextIndex
-			nextIndex++
+			matchedIdx := matchVoiceMsg(row)
+			prov := provenance{
+				Category:     "voice",
+				MessageIndex: matchedIdx,
+				LocalID:      row.LocalID,
+				Timestamp:    row.CreateTime,
+			}
+			if matchedIdx >= 0 {
+				prov.Timestamp = msgs[matchedIdx].Timestamp
+				exportedMsgIdx[matchedIdx] = true
+			}
+			exportedLocalIDs[row.LocalID] = true
+
 			p, ok := voice.Sniff(row.Data)
 			if !ok {
-				return nil, fmt.Errorf("Voice #%d export failed: Voice data is empty", index)
+				logx.Warnf("  Skipping empty voice payload (local_id=%d)", row.LocalID)
+				out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("voice payload is empty"), prov))
+				continue
 			}
+			index := nextIndex
+			nextIndex++
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, fmt.Errorf("Voice #%d export failed: cannot create voice dir: %w", index, err)
 			}
@@ -1269,26 +1354,18 @@ func exportVoices(e env.Env, st *store.Store, src mediaSources, username, dir st
 				return filepath.Join(dir, fmt.Sprintf("%s_Voice_34_%04d_%d.%s", decode.SanitizeFilename(username), index, row.LocalID, ext))
 			})
 			if err != nil {
-				return nil, fmt.Errorf("Voice #%d export failed: %w", index, err)
+				logx.Warnf("  Voice #%d export failed: %v", index, err)
+				out = append(out, outcomeFrom(index, MediaFailed, "", err, prov))
+				continue
 			}
 			if res.Outcome == voice.Native && !errors.Is(res.Reason, voice.ErrNoDecoder) {
 				logx.Warnf("Voice #%d WAV decode failed; preserving native voice: %v", index, res.Reason)
 			}
-			prov := provenance{
-				Category:     "voice",
-				MessageIndex: -1,
-				LocalID:      row.LocalID,
-			}
-			if msgIdx, ok := voiceMsgByLocalID[row.LocalID]; ok {
-				prov.MessageIndex = msgIdx
-				prov.Timestamp = msgs[msgIdx].Timestamp
-			}
-			exportedLocalIDs[row.LocalID] = true
 			out = append(out, outcomeFrom(index, MediaWritten, res.Path, nil, prov))
 		}
 		for idx, m := range msgs {
 			for _, a := range messageAttachments(m) {
-				if !a.Forwarded && a.Kind == decode.AttachmentVoice && (m.localID == 0 || !exportedLocalIDs[m.localID]) {
+				if !a.Forwarded && a.Kind == decode.AttachmentVoice && !exportedMsgIdx[idx] && (m.localID == 0 || !exportedLocalIDs[m.localID] || len(voiceMsgByID[m.localID]) > 1) {
 					out = append(out, outcomeFrom(0, MediaMissing, "", errors.New("voice payload not found in media database"), provenance{
 						Category:     "voice",
 						MessageIndex: idx,

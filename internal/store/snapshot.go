@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thezzisu/tg/v2/internal/keys"
 	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
@@ -91,9 +90,11 @@ func (w walState) equal(o walState) bool {
 // under, rather than ignoring the WAL.
 func validWALHeader(h []byte) bool {
 	magic := binary.BigEndian.Uint32(h[0:])
+	ps := binary.BigEndian.Uint32(h[8:])
+	validPageSize := ps >= 512 && ps <= 65536 && ps&(ps-1) == 0
 	if magic&^1 != walMagic ||
 		binary.BigEndian.Uint32(h[4:]) != walVersion ||
-		binary.BigEndian.Uint32(h[8:]) != keys.PageSize {
+		!validPageSize {
 		return false
 	}
 	word := binary.LittleEndian.Uint32
@@ -115,7 +116,7 @@ type mainState struct {
 }
 
 func statMain(path string) (mainState, error) {
-	st, err := os.Lstat(path)
+	st, err := os.Stat(path)
 	if err != nil {
 		return mainState{}, err
 	}

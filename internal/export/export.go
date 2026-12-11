@@ -157,6 +157,8 @@ func Run(st *store.Store, o Options) (Report, error) {
 }
 
 // readMessages reads and decodes every message of the chat, oldest first.
+// msgdb.ReadSession hydrates missing Row.Packed blobs from message_resource.db
+// before returning, so both Decode and ExtractAttachments see complete metadata.
 func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, error) {
 	rows, err := msgdb.ReadSession(st, chat.Session.Username, jobs, msgdb.SessionOptions{
 		ScanOptions: msgdb.ScanOptions{Order: msgdb.Oldest},
@@ -165,7 +167,6 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 		return nil, err
 	}
 	msgs := make([]message, len(rows.Rows))
-	var missingRecordLocalIDs []int64
 	for i, row := range rows.Rows {
 		var localID int64
 		if row.HasLocalID {
@@ -176,17 +177,7 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 			Body:      row.Body,
 			Packed:    row.Packed,
 		})
-		hasForwarded := false
-		for _, a := range atts {
-			if a.Forwarded {
-				hasForwarded = true
-				break
-			}
-		}
 		recordDir := decode.ExtractRecordDir(row.Packed)
-		if recordDir == "" && localID > 0 && hasForwarded {
-			missingRecordLocalIDs = append(missingRecordLocalIDs, localID)
-		}
 		// The archive shows voice messages without their [voice:id] tag;
 		// voice files are named by local id instead.
 		row.HasLocalID = false
@@ -203,15 +194,6 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 			packed:      row.Packed,
 			recordDir:   recordDir,
 			attachments: atts,
-		}
-	}
-	if len(missingRecordLocalIDs) > 0 {
-		if fallback := msgdb.LoadResourceRecordDirs(st, chat.Session.Username, missingRecordLocalIDs); len(fallback) > 0 {
-			for i := range msgs {
-				if msgs[i].recordDir == "" && msgs[i].localID > 0 {
-					msgs[i].recordDir = fallback[msgs[i].localID]
-				}
-			}
 		}
 	}
 	return msgs, nil

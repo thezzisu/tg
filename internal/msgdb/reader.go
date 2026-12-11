@@ -153,8 +153,8 @@ func ScanTable(conn *sqlcipher.Conn, label string, t Table, name2id map[int64]st
 		add("create_time >= ?", o.Since.At)
 		if t.Schema.HasSortSeq {
 			// create_time has no index, so without this every table is
-			// walked whole to find that nothing is recent. See SortSeqSince.
-			add("sort_seq >= ?", SortSeqSince(o.Since.At))
+			// walked whole to find that nothing is recent. Keep NULL sort_seq rows.
+			add("(sort_seq IS NULL OR sort_seq >= ?)", SortSeqSince(o.Since.At))
 		}
 	}
 	if o.Until.Set {
@@ -386,6 +386,9 @@ func asciiLower(s string) string {
 func readBody(v *sqlcipher.Value, compressed bool) (string, error) {
 	t := v.Type()
 	if compressed {
+		if t == sqlcipher.TypeNull {
+			return "", nil
+		}
 		if t != sqlcipher.TypeBlob && t != sqlcipher.TypeText {
 			return "", fmt.Errorf("compressed message body has invalid column type")
 		}
@@ -510,6 +513,9 @@ func ReadSession(st *store.Store, username string, jobs int, o SessionOptions) (
 		}
 		return cmp.Compare(a.CreateTime, b.CreateTime)
 	})
+	if !o.KeysOnly {
+		HydrateResourcePacked(st, username, res.Rows)
+	}
 	return res, nil
 }
 

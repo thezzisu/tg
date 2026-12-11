@@ -2,6 +2,7 @@ package msgdb
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/thezzisu/tg/v2/internal/decode"
 	"github.com/thezzisu/tg/v2/internal/sqlcipher"
@@ -105,7 +106,6 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 		attachments []decode.Attachment
 	}
 	var pending []pendingRow
-	var missingLocalIDs []int64
 	for _, row := range rows.Rows {
 		atts := decode.ExtractAttachments(decode.Raw{
 			LocalType: row.LocalType,
@@ -134,9 +134,6 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 		var dir string
 		if hasForwarded {
 			dir = decode.ExtractRecordDir(row.Packed)
-			if dir == "" && row.HasLocalID && row.LocalID > 0 {
-				missingLocalIDs = append(missingLocalIDs, row.LocalID)
-			}
 		}
 		pending = append(pending, pendingRow{
 			createTime:  row.CreateTime,
@@ -150,17 +147,9 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 		return ForwardedMedia{}, nil
 	}
 
-	var fallbackDirs map[int64]string
-	if len(missingLocalIDs) > 0 {
-		fallbackDirs = LoadResourceRecordDirs(st, username, missingLocalIDs)
-	}
-
 	var out ForwardedMedia
 	for _, p := range pending {
 		dir := p.recordDir
-		if dir == "" && p.hasLocalID && fallbackDirs != nil {
-			dir = fallbackDirs[p.localID]
-		}
 		var lid int64
 		if p.hasLocalID {
 			lid = p.localID
@@ -242,25 +231,77 @@ func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMe
 	return out, nil
 }
 
-// LoadResourceRecordDirs resolves forwarded-record attachment directory names
-// from message/message_resource.db for localIDs when a message row's own
-// packed_info_data column is empty. It fails open when the resource database
-// or tables are unavailable.
-func LoadResourceRecordDirs(st *store.Store, username string, localIDs []int64) map[int64]string {
+func rowMayUsePackedInfo(r Row) bool {
+	switch decode.TypeOf(r.LocalType) {
+	case decode.TypeImage, decode.TypeVoice, decode.TypeVideo, decode.TypeLink, decode.TypeFile:
+		return true
+	case decode.TypeSystem, decode.TypeRevoke:
+		return false
+	default:
+		return strings.Contains(r.Body, "<")
+	}
+}
+
+type lidTimeKey struct {
+	localID    int64
+	createTime int64
+}
+
+// HydrateResourcePacked fills missing Row.Packed blobs from
+// message/message_resource.db for media, file, voice, and forwarded-record rows
+// whose own message table packed_info_data column is NULL or empty. It matches
+// (message_local_id, message_create_time) first when available to avoid
+// cross-shard local_id collisions, failing open if resource tables are absent.
+func HydrateResourcePacked(st *store.Store, username string, rows []Row) {
+	if st == nil || username == "" || len(rows) == 0 || !st.Has(resourceDB) {
+		return
+	}
+	var missingIDs []int64
+	for _, r := range rows {
+		if len(r.Packed) == 0 && r.HasLocalID && r.LocalID > 0 && rowMayUsePackedInfo(r) {
+			missingIDs = append(missingIDs, r.LocalID)
+		}
+	}
+	if len(missingIDs) == 0 {
+		return
+	}
+
+	byTime, byID := loadResourcePackedBlobs(st, username, missingIDs)
+	if len(byTime) == 0 && len(byID) == 0 {
+		return
+	}
+	for i := range rows {
+		r := &rows[i]
+		if len(r.Packed) > 0 || !r.HasLocalID || r.LocalID <= 0 {
+			continue
+		}
+		if r.CreateTime > 0 {
+			if blob, ok := byTime[lidTimeKey{localID: r.LocalID, createTime: r.CreateTime}]; ok {
+				r.Packed = blob
+				continue
+			}
+		}
+		if blob, ok := byID[r.LocalID]; ok {
+			r.Packed = blob
+		}
+	}
+}
+
+func loadResourcePackedBlobs(st *store.Store, username string, localIDs []int64) (map[lidTimeKey][]byte, map[int64][]byte) {
 	if st == nil || username == "" || len(localIDs) == 0 || !st.Has(resourceDB) {
-		return nil
+		return nil, nil
 	}
 	conn, err := st.Open(resourceDB)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer conn.Close()
 
 	if ok, err := conn.TableExists("ChatName2Id"); err != nil || !ok {
-		return nil
+		return nil, nil
 	}
 	if ok, err := conn.TableExists("MessageResourceInfo"); err != nil || !ok {
-		return nil
+		return nil, nil
 	}
 
 	var chatID int64
@@ -269,14 +310,24 @@ func LoadResourceRecordDirs(st *store.Store, username string, localIDs []int64) 
 		return nil
 	})
 	if err != nil || !found {
-		return nil
+		return nil, nil
 	}
+
+	hasCreateTime := false
+	_ = conn.Query("PRAGMA table_info('MessageResourceInfo')", nil, func(s *sqlcipher.Stmt) error {
+		if strings.EqualFold(s.ColumnText(1), "message_create_time") {
+			hasCreateTime = true
+		}
+		return nil
+	})
 
 	ids := slices.Clone(localIDs)
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 
-	out := map[int64]string{}
+	byTime := map[lidTimeKey][]byte{}
+	byID := map[int64][]byte{}
+	idCount := map[int64]int{}
 	const batchSize = 500
 	for start := 0; start < len(ids); start += batchSize {
 		batch := ids[start:min(start+batchSize, len(ids))]
@@ -285,14 +336,51 @@ func LoadResourceRecordDirs(st *store.Store, username string, localIDs []int64) 
 		for _, id := range batch {
 			args = append(args, id)
 		}
-		sql := "SELECT message_local_id, packed_info FROM MessageResourceInfo WHERE chat_id = ? AND message_local_id IN (" + placeholders(len(batch)) + ") ORDER BY message_id ASC"
+		cols := "message_local_id, 0, packed_info"
+		if hasCreateTime {
+			cols = "message_local_id, COALESCE(message_create_time, 0), packed_info"
+		}
+		sql := "SELECT " + cols + " FROM MessageResourceInfo WHERE chat_id = ? AND message_local_id IN (" + placeholders(len(batch)) + ") ORDER BY message_id ASC"
 		_ = conn.Query(sql, args, func(s *sqlcipher.Stmt) error {
 			lid := s.ColumnInt64(0)
-			if dir := decode.ExtractRecordDir(s.ColumnBlob(1)); dir != "" {
-				out[lid] = dir
+			ct := s.ColumnInt64(1)
+			blob := s.ColumnBlob(2)
+			if len(blob) == 0 {
+				return nil
 			}
+			cp := slices.Clone(blob)
+			if ct > 0 {
+				byTime[lidTimeKey{localID: lid, createTime: ct}] = cp
+			}
+			idCount[lid]++
+			byID[lid] = cp
 			return nil
 		})
+	}
+	// If multiple shards produced distinct timestamped entries under the same
+	// local_id, require exact timestamp matching rather than an arbitrary last write.
+	for lid, n := range idCount {
+		if n > 1 && len(byTime) > 0 {
+			delete(byID, lid)
+		}
+	}
+	return byTime, byID
+}
+
+// LoadResourceRecordDirs resolves forwarded-record attachment directory names
+// from message/message_resource.db for localIDs when a message row's own
+// packed_info_data column is empty. It fails open when the resource database
+// or tables are unavailable.
+func LoadResourceRecordDirs(st *store.Store, username string, localIDs []int64) map[int64]string {
+	_, byID := loadResourcePackedBlobs(st, username, localIDs)
+	if len(byID) == 0 {
+		return nil
+	}
+	out := map[int64]string{}
+	for lid, blob := range byID {
+		if dir := decode.ExtractRecordDir(blob); dir != "" {
+			out[lid] = dir
+		}
 	}
 	if len(out) == 0 {
 		return nil

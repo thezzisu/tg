@@ -182,7 +182,7 @@ type Cache struct {
 
 	keysMu  sync.Mutex
 	hasKeys bool
-	keys    Keys
+	keyRing []Keys
 }
 
 // OpenCache opens the media cache of username. With minMonth (`YYYY-MM`,
@@ -215,11 +215,17 @@ func newCache(e env.Env, base, username, minMonth string) *Cache {
 	chatHash := md5Hex(username)
 	chat := filepath.Join(base, "msg/attach", chatHash)
 	c := &Cache{env: e, base: base}
+	if d := filepath.Join(base, "Message/MessageTemp", username, "Image"); isDir(d) {
+		c.imageDirs = append(c.imageDirs, d)
+	}
+	if d := filepath.Join(base, "Message/MessageTemp", username, "Video"); isDir(d) {
+		c.videoDirs = append(c.videoDirs, d)
+	}
 	for _, m := range monthDirs(chat, minMonth) {
 		c.attachMonths = append(c.attachMonths, m)
 		c.imageDirs = append(c.imageDirs, filepath.Join(m, "Img"))
 	}
-	c.videoDirs = monthDirs(filepath.Join(base, "msg/video"), minMonth)
+	c.videoDirs = append(c.videoDirs, monthDirs(filepath.Join(base, "msg/video"), minMonth)...)
 
 	fileStorage := filepath.Join(base, "FileStorage")
 	if isDir(fileStorage) {
@@ -228,6 +234,9 @@ func newCache(e env.Env, base, username, minMonth string) *Cache {
 			c.attachMonths = append(c.attachMonths, m)
 			for _, sub := range []string{"Img", "Image"} {
 				c.imageDirs = append(c.imageDirs, filepath.Join(m, sub))
+			}
+			if vd := filepath.Join(m, "Video"); isDir(vd) {
+				c.videoDirs = append(c.videoDirs, vd)
 			}
 		}
 		c.imageDirs = append(c.imageDirs, monthDirs(filepath.Join(fileStorage, "Image"), minMonth)...)
@@ -1176,39 +1185,21 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 	}
 
 	if loc.IsSticker {
-		data, err := os.ReadFile(loc.Path)
+		fileData, err := os.ReadFile(loc.Path)
 		if err != nil {
 			return CachedImage{}, fmt.Errorf("cannot read cached sticker: %w", err)
 		}
-		rawBytes := data
-		f := Classify(data)
-		if f.Kind == V2 {
-			keys, err := c.mediaKeys(samples)
+		var ring []Keys
+		if IsV2(fileData) {
+			ring, err = c.mediaKeyRing(samples)
 			if err != nil {
 				return CachedImage{}, fmt.Errorf("cannot derive media keys: %w", err)
 			}
-			dec, err := DecryptV2(data, keys)
-			if err != nil {
-				return CachedImage{}, err
-			}
-			data, rawBytes, f = dec.Data, dec.Data, dec.Format
 		}
-		ext := f.Ext
-		if f.Kind == Unknown {
-			ext = "bin"
-		}
-		plainBytes := data
-		if ext == "bin" && loc.StickerKey != "" {
-			if plain, ok := DecryptStickerCBC(data, loc.StickerKey); ok {
-				if pExt := DetectExt(plain); pExt != "bin" {
-					plainBytes, ext = plain, pExt
-				}
-			}
-		}
-		if err := verifyStickerBounds(filepath.Base(loc.Path), rawBytes, plainBytes, loc.WantSize, loc.WantMD5); err != nil {
+		data, ext, _, err := DecodeStickerBytes(filepath.Base(loc.Path), fileData, ring, loc.StickerKey, loc.WantSize, loc.WantMD5)
+		if err != nil {
 			return CachedImage{}, err
 		}
-		data = plainBytes
 		if ext == "wxgf" {
 			ffmpeg, err := FFmpegPath(c.env)
 			if err != nil {
@@ -1232,11 +1223,11 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 	}
 	f := Classify(data)
 	if f.Kind == V2 {
-		keys, err := c.mediaKeys(samples)
+		ring, err := c.mediaKeyRing(samples)
 		if err != nil {
 			return CachedImage{}, fmt.Errorf("cannot derive media keys: %w", err)
 		}
-		dec, err := DecryptV2(data, keys)
+		dec, err := DecryptV2Any(data, ring)
 		if err != nil {
 			return CachedImage{}, err
 		}
@@ -1266,19 +1257,19 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 	return CachedImage{MIME: mime, Ext: f.Ext, Data: data, Variant: loc.Variant}, nil
 }
 
-// mediaKeys derives and caches keys once a valid V2 sample verifies them.
-func (c *Cache) mediaKeys(samples []string) (Keys, error) {
+// mediaKeyRing derives and caches the account's V2 key ring once.
+func (c *Cache) mediaKeyRing(samples []string) ([]Keys, error) {
 	c.keysMu.Lock()
 	defer c.keysMu.Unlock()
 	if c.hasKeys {
-		return c.keys, nil
+		return c.keyRing, nil
 	}
-	keys, err := FindKeys(c.env, c.base, samples)
+	ring, err := FindKeyRing(c.env, c.base, samples)
 	if err != nil {
-		return Keys{}, err
+		return nil, err
 	}
-	c.keys, c.hasKeys = keys, true
-	return keys, nil
+	c.keyRing, c.hasKeys = ring, true
+	return ring, nil
 }
 
 type candidate struct {

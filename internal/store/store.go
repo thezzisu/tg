@@ -141,6 +141,7 @@ type ShardKind string
 const (
 	ChatShard     ShardKind = "message/message_"
 	OfficialShard ShardKind = "message/biz_message_"
+	MediaShard    ShardKind = "message/media_"
 )
 
 // Number parses N from <kind>N.db.
@@ -185,6 +186,7 @@ func (s *Store) Shards(kinds ...ShardKind) []string {
 
 func (s *Store) MessageShards() []string { return s.Shards(ChatShard) }
 func (s *Store) SessionShards() []string { return s.Shards(ChatShard, OfficialShard) }
+func (s *Store) MediaShards() []string   { return s.Shards(MediaShard) }
 
 // Open returns a read-only connection to rel inside a read transaction.
 func (s *Store) Open(rel string) (*sqlcipher.Conn, error) {

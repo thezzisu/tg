@@ -454,7 +454,8 @@ func (s *scan) newRowReader() *rowReader {
 }
 
 func (r *rowReader) read(cands []candidate) ([]Row, error) {
-	rows := make([]Row, len(cands))
+	rawRows := make([]msgdb.Row, len(cands))
+	bySession := map[string][]int{}
 	for i, c := range cands {
 		f, err := r.fetcher(c.plan)
 		if err != nil {
@@ -464,7 +465,28 @@ func (r *rowReader) read(cands []candidate) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows[i] = c.plan.decodeRow(row)
+		if !c.plan.table.Schema.HasLocalID {
+			row.LocalID, row.HasLocalID = row.RowID, true
+		}
+		rawRows[i] = row
+		if len(row.Packed) == 0 && row.HasLocalID && row.LocalID > 0 {
+			u := c.plan.chat.Session.Username
+			bySession[u] = append(bySession[u], i)
+		}
+	}
+	for username, idxs := range bySession {
+		batch := make([]msgdb.Row, len(idxs))
+		for k, idx := range idxs {
+			batch[k] = rawRows[idx]
+		}
+		msgdb.HydrateResourcePacked(r.s.st, username, batch)
+		for k, idx := range idxs {
+			rawRows[idx].Packed = batch[k].Packed
+		}
+	}
+	rows := make([]Row, len(cands))
+	for i, c := range cands {
+		rows[i] = c.plan.decodeRow(rawRows[i])
 	}
 	return rows, nil
 }
@@ -747,17 +769,33 @@ func (s *scan) readPart(conn *sqlcipher.Conn, plan *shardPlan, tp *tablePlan, pa
 	}
 	so.KeysOnly = !o.needsBody()
 	var rows []candidate
+	var pendingBody []msgdb.Row
 	err := msgdb.ScanTable(conn, plan.label, tp.table, plan.name2id, so, func(r msgdb.Row) error {
 		if !so.KeysOnly && len(o.Has) > 0 && !hasMedia(r, o.Has) {
 			return nil
 		}
-		if o.filtersBody() && !o.bodyMatches(tp.decodeRow(r).Body) {
+		if o.filtersBody() {
+			if !tp.table.Schema.HasLocalID {
+				r.LocalID, r.HasLocalID = r.RowID, true
+			}
+			pendingBody = append(pendingBody, r)
 			return nil
 		}
 		rows = append(rows, candidate{plan: tp, createTime: r.CreateTime, key: r.Key})
 		return nil
 	})
-	return rows, err
+	if err != nil {
+		return nil, err
+	}
+	if len(pendingBody) > 0 {
+		msgdb.HydrateResourcePacked(s.st, tp.chat.Session.Username, pendingBody)
+		for _, r := range pendingBody {
+			if o.bodyMatches(tp.decodeRow(r).Body) {
+				rows = append(rows, candidate{plan: tp, createTime: r.CreateTime, key: r.Key})
+			}
+		}
+	}
+	return rows, nil
 }
 
 func hasMedia(r msgdb.Row, has []Media) bool {
@@ -789,10 +827,10 @@ func legacyMediaClause(m Media) string {
 		return "((local_type & 4294967295) = 47 OR " + body + " LIKE '%<emoji%' OR " + embeddedXML + ")"
 	case Video:
 		return "((local_type & 4294967295) = 43 OR ((local_type & 4294967295) = 49 AND (local_type >> 32) = 51) OR " +
-			body + " LIKE '%<videomsg%' OR " + body + " LIKE '%<finderFeed>%' OR " + embeddedXML + ")"
+			body + " LIKE '%<video%' OR " + body + " LIKE '%<finderFeed>%' OR " + embeddedXML + ")"
 	case File:
 		return "((local_type & 4294967295) = 62 OR (local_type & 4294967295) = 49 OR " +
-			body + " LIKE '%<type>6</type>%' OR " + body + " LIKE '%<type>62</type>%' OR " + embeddedXML + ")"
+			body + " LIKE '%<appmsg%' OR " + body + " LIKE '%<type>6</type>%' OR " + body + " LIKE '%<type>62</type>%' OR " + embeddedXML + ")"
 	}
 	panic("unknown media type")
 }

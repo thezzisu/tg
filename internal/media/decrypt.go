@@ -30,25 +30,35 @@ func DecryptV2(data []byte, k Keys) (Decrypted, error) {
 	if !IsV2(data) {
 		return Decrypted{}, errors.New("not a V2 media file")
 	}
-	aesLen := int(binary.LittleEndian.Uint32(data[6:10]))
-	xorLen := int(binary.LittleEndian.Uint32(data[10:14]))
-	aesCipherLen := (aesLen/aes.BlockSize + 1) * aes.BlockSize
-	if aesLen%aes.BlockSize != 0 {
-		aesCipherLen = (aesLen + aes.BlockSize - 1) / aes.BlockSize * aes.BlockSize
+	aesLen64 := int64(binary.LittleEndian.Uint32(data[6:10]))
+	xorLen64 := int64(binary.LittleEndian.Uint32(data[10:14]))
+	aesCipherLen64 := (aesLen64/aes.BlockSize + 1) * aes.BlockSize
+	if aesLen64%aes.BlockSize != 0 {
+		aesCipherLen64 = (aesLen64 + aes.BlockSize - 1) / aes.BlockSize * aes.BlockSize
 	}
-	bodyStart := v2HeaderLen + aesCipherLen
-	if bodyStart > len(data) {
-		return Decrypted{}, fmt.Errorf("AES cipher len %d exceeds file (%d bytes)", aesCipherLen, len(data))
+	bodyStart64 := int64(v2HeaderLen) + aesCipherLen64
+	total64 := int64(len(data))
+	if bodyStart64 > total64 {
+		return Decrypted{}, fmt.Errorf("AES cipher len %d exceeds file (%d bytes)", aesCipherLen64, len(data))
 	}
 	// The Rust reader underflowed (panicked) when the tail was longer than
 	// the file and duplicated ciphertext bytes when it overlapped the AES
 	// section; both mean a corrupt header.
-	if xorLen > len(data)-bodyStart {
-		return Decrypted{}, fmt.Errorf("XOR tail len %d overlaps the AES section (%d bytes after it)", xorLen, len(data)-bodyStart)
+	if xorLen64 > total64-bodyStart64 {
+		return Decrypted{}, fmt.Errorf("XOR tail len %d overlaps the AES section (%d bytes after it)", xorLen64, total64-bodyStart64)
 	}
+	aesLen := int(aesLen64)
+	xorLen := int(xorLen64)
+	aesCipherLen := int(aesCipherLen64)
+	bodyStart := int(bodyStart64)
 
 	head := decryptECB(data[v2HeaderLen:bodyStart], k.AES[:])
-	head = pkcs7Unpad(head)
+	wantPad := aesCipherLen - aesLen
+	unpadded, ok := pkcs7UnpadExact(head, wantPad)
+	if !ok {
+		return Decrypted{}, errors.New("invalid V2 PKCS#7 padding (wrong media key or corrupt ciphertext)")
+	}
+	head = unpadded
 	plainLen := len(head)
 	xorStart := len(data) - xorLen
 
@@ -58,7 +68,50 @@ func DecryptV2(data []byte, k Keys) (Decrypted, error) {
 	for _, b := range data[xorStart:] {
 		out = append(out, b^k.XOR)
 	}
-	return Decrypted{Data: out, Format: Classify(out[:plainLen])}, nil
+	return Decrypted{Data: out, Format: Classify(out)}, nil
+}
+
+// DecryptV2Any decrypts a V2 .dat file trying each key in ring in order. It
+// prefers a key that produces both valid PKCS#7 padding and a recognized media
+// header, falling back to a padding-valid decryption when only one matches.
+func DecryptV2Any(data []byte, ring []Keys) (Decrypted, error) {
+	if len(ring) == 0 {
+		return Decrypted{}, errors.New("no V2 media decryption keys available")
+	}
+	var firstErr error
+	var paddingValid *Decrypted
+	for _, k := range ring {
+		dec, err := DecryptV2(data, k)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if dec.Format.Kind != Unknown {
+			return dec, nil
+		}
+		if paddingValid == nil {
+			cp := dec
+			paddingValid = &cp
+		}
+	}
+	if paddingValid != nil {
+		return *paddingValid, nil
+	}
+	return Decrypted{}, firstErr
+}
+
+func pkcs7UnpadExact(data []byte, wantPad int) ([]byte, bool) {
+	if wantPad <= 0 || wantPad > aes.BlockSize || len(data) < wantPad {
+		return nil, false
+	}
+	for _, b := range data[len(data)-wantPad:] {
+		if int(b) != wantPad {
+			return nil, false
+		}
+	}
+	return data[:len(data)-wantPad], true
 }
 
 // decryptECB decrypts whole blocks of data; a trailing partial block cannot
@@ -110,10 +163,14 @@ func findWXGFPartition(data []byte) []byte {
 	start := min(max(int(data[4]), 4), len(data))
 	bestOff, bestLen := -1, 0
 	for i := start; i+3 < len(data); i++ {
-		if !isStartCode(data[i:]) || i < 4 {
+		scLen := startCodeLenAt(data, i, start)
+		if scLen == 0 || i < 4 {
 			continue
 		}
-		n := int(binary.BigEndian.Uint32(data[i-4 : i]))
+		if i+scLen < len(data) && !isHEVCParamSetNAL(data[i+scLen]) {
+			continue
+		}
+		n := int(int64(binary.BigEndian.Uint32(data[i-4 : i])))
 		if n > 0 && i+n <= len(data) && n > bestLen {
 			bestOff, bestLen = i, n
 		}
@@ -122,15 +179,39 @@ func findWXGFPartition(data []byte) []byte {
 		return data[bestOff : bestOff+bestLen]
 	}
 	for i := start; i+3 < len(data); i++ {
-		if isStartCode(data[i:]) {
+		if startCodeLenAt(data, i, start) > 0 {
 			return data[i:]
 		}
 	}
 	return nil
 }
 
-func isStartCode(b []byte) bool {
-	return len(b) >= 3 && b[0] == 0 && b[1] == 0 && (b[2] == 1 || len(b) >= 4 && b[2] == 0 && b[3] == 1)
+// startCodeLenAt returns 4 for `00 00 00 01`, 3 for `00 00 01` when not
+// immediately preceded by `00` (avoiding self-overlap at offset+1 of a 4-byte
+// start code), or 0 otherwise.
+func startCodeLenAt(data []byte, i, minIdx int) int {
+	b := data[i:]
+	if len(b) >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 1 {
+		return 4
+	}
+	if len(b) >= 3 && b[0] == 0 && b[1] == 0 && b[2] == 1 {
+		if i > minIdx && data[i-1] == 0 {
+			return 0
+		}
+		return 3
+	}
+	return 0
+}
+
+// isHEVCParamSetNAL reports whether nalByte0 is an HEVC VPS (32) or SPS (33)
+// NAL unit header with forbidden_zero_bit == 0, which begins every HEVC
+// picture partition in WXGF containers.
+func isHEVCParamSetNAL(nalByte0 byte) bool {
+	if nalByte0&0x80 != 0 {
+		return false
+	}
+	nalType := (nalByte0 >> 1) & 0x3f
+	return nalType == 32 || nalType == 33
 }
 
 // DecryptStickerCBC decrypts a cached sticker with AES-128-CBC, where the

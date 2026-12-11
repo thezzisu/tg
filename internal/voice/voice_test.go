@@ -211,3 +211,22 @@ func TestExportPassthrough(t *testing.T) {
 		t.Fatalf("got %+v, %v", res, err)
 	}
 }
+
+func TestTruncatedSecondSILKFrameFallsBackInsteadOfPartialWAV(t *testing.T) {
+	full := validNativeTone(t)
+	// Cut 6 bytes off the end of frame 2 while keeping frame 1 completely valid.
+	truncated := full[:len(full)-6]
+	if _, err := DecodeNativeWAV(truncated); err == nil {
+		t.Fatal("DecodeNativeWAV accepted truncated second SILK frame")
+	}
+	snipped, ok := Sniff(truncated)
+	if !ok || snipped.Format != NativeEncoded {
+		t.Fatalf("Sniff(truncated) = %+v, %v", snipped, ok)
+	}
+	d := BuiltInDecoder()
+	out := t.TempDir()
+	res, err := Export(snipped, &d, func(ext string) string { return filepath.Join(out, "trunc."+ext) })
+	if err != nil || res.Outcome != Native || filepath.Ext(res.Path) != ".silk" {
+		t.Fatalf("Export(truncated SILK) = %+v, %v; want Native .silk fallback", res, err)
+	}
+}

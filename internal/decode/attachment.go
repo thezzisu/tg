@@ -242,10 +242,12 @@ func topLevelVideoAttachment(clean string, packed []byte) Attachment {
 
 func topLevelStickerAttachment(clean string) Attachment {
 	info := ParseStickerInfo(clean)
+	primaryMD5 := firstNonBlank(info.MD5, info.ExternMD5)
 	return Attachment{
 		Kind:     AttachmentSticker,
 		ID:       info.Identifier(),
-		FullMD5:  info.MD5,
+		FullMD5:  primaryMD5,
+		RawMD5:   info.ExternMD5,
 		DataSize: info.Len,
 		Sticker:  info,
 	}
@@ -296,16 +298,22 @@ func extractAppOrForwardedAttachments(localType int64, clean string, packed []by
 		}
 	}
 	if strings.HasPrefix(trimmed, "<") && !IsPatAppMessage(trimmed) {
-		switch appMessageType(trimmed) {
+		switch sub := appMessageType(trimmed); sub {
 		case 19:
-			if record, ok := ExtractXMLElement(trimmed, "recorditem"); ok {
-				return extractAttachmentsFromRecordXML(StripCDATA(record))
+			if record, _, _, ok := extractRecordItemXML(trimmed); ok {
+				return extractAttachmentsFromRecordXML(record)
 			}
+			return nil
 		case 6, 62:
 			return []Attachment{topLevelFileAttachment(localType, trimmed, packed)}
 		case 51:
 			if info, ok := ParseShortVideoFeedInfo(trimmed); ok && info.IsVideo() {
 				return []Attachment{{Kind: AttachmentRemoteVideo, Title: firstNonBlank(info.Title, info.Description, info.Nickname)}}
+			}
+			return nil
+		default:
+			if sub != 0 {
+				return nil
 			}
 		}
 	}

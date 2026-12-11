@@ -73,11 +73,13 @@ func Sniff(data []byte) (Payload, bool) {
 
 // Row is one cached voice message.
 type Row struct {
-	LocalID int64
-	Data    []byte
+	LocalID    int64
+	CreateTime int64
+	SvrID      int64
+	Data       []byte
 }
 
-// LoadRows reads the voice rows of username from an open media_0.db
+// LoadRows reads the voice rows of username from an open media_N.db
 // connection (Name2Id.rowid → VoiceInfo.chat_name_id), oldest first. A chat
 // absent from Name2Id has no rows.
 func LoadRows(conn *sqlcipher.Conn, username string) ([]Row, error) {
@@ -93,10 +95,15 @@ func LoadRows(conn *sqlcipher.Conn, username string) ([]Row, error) {
 		return nil, nil
 	}
 	var rows []Row
-	err = conn.Query(`SELECT local_id, voice_data FROM VoiceInfo
+	err = conn.Query(`SELECT local_id, create_time, COALESCE(svr_id, 0), voice_data FROM VoiceInfo
 		WHERE chat_name_id = ?1 AND create_time > 0
 		ORDER BY create_time ASC, local_id ASC, svr_id ASC`, []any{chatID}, func(st *sqlcipher.Stmt) error {
-		rows = append(rows, Row{LocalID: st.ColumnInt64(0), Data: st.ColumnBlob(1)})
+		rows = append(rows, Row{
+			LocalID:    st.ColumnInt64(0),
+			CreateTime: st.ColumnInt64(1),
+			SvrID:      st.ColumnInt64(2),
+			Data:       st.ColumnBlob(3),
+		})
 		return nil
 	})
 	if err != nil {

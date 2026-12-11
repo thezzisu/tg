@@ -177,11 +177,24 @@ type CachedExport struct {
 	HEVC []byte
 }
 
+func keysToRing(keys *Keys) []Keys {
+	if keys == nil {
+		return nil
+	}
+	return []Keys{*keys}
+}
+
 // ExportCached exports src into dir as `<stem>.<ext>`. V2 files are
 // decrypted with keys (nil when they could not be derived) and named by
 // their content; WXGF content is returned as NeedsJPEG so callers can batch
 // conversions. Other files are copied (see copyPlain for their extension).
 func ExportCached(src, dir, stem string, keys *Keys) (CachedExport, error) {
+	return ExportCachedWithRing(src, dir, stem, keysToRing(keys))
+}
+
+// ExportCachedWithRing exports src into dir as `<stem>.<ext>`, trying every key
+// in ring when src is V2-encrypted.
+func ExportCachedWithRing(src, dir, stem string, ring []Keys) (CachedExport, error) {
 	v2, err := FileIsV2(src)
 	if err != nil {
 		return CachedExport{}, err
@@ -190,14 +203,14 @@ func ExportCached(src, dir, stem string, keys *Keys) (CachedExport, error) {
 		p, err := copyPlain(src, dir, stem)
 		return CachedExport{Kind: Written, Path: p}, err
 	}
-	if keys == nil {
+	if len(ring) == 0 {
 		return CachedExport{Kind: SkippedEncrypted}, nil
 	}
 	data, err := os.ReadFile(src)
 	if err != nil {
 		return CachedExport{}, fmt.Errorf("read %s: %w", src, err)
 	}
-	dec, err := DecryptV2(data, *keys)
+	dec, err := DecryptV2Any(data, ring)
 	if err != nil {
 		return CachedExport{}, fmt.Errorf("decrypt %s: %w", src, err)
 	}
@@ -277,9 +290,14 @@ func ExportForwardedVideo(src, dir, stem string, wantSize uint64, wantMD5 string
 }
 
 // ExportCachedVideoVerified exports a video or video-cover cache candidate into
-// dir as `<stem>.<ext>`, validating raw video containers (non-empty MP4/ISO-BMFF
-// signature plus optional length/rawlength and md5/rawmd5 bounds) or cover images.
+// dir as `<stem>.<ext>`, validating raw video containers or cover images.
 func ExportCachedVideoVerified(src, dir, stem string, keys *Keys, wantSize, altSize uint64, wantMD5, altMD5 string) (CachedExport, error) {
+	return ExportCachedVideoWithRing(src, dir, stem, keysToRing(keys), wantSize, altSize, wantMD5, altMD5)
+}
+
+// ExportCachedVideoWithRing exports a video or video-cover cache candidate into
+// dir as `<stem>.<ext>`, trying every V2 key in ring when src is an encrypted cover.
+func ExportCachedVideoWithRing(src, dir, stem string, ring []Keys, wantSize, altSize uint64, wantMD5, altMD5 string) (CachedExport, error) {
 	_, srcExt := splitName(strings.ToLower(filepath.Base(src)))
 	v2, err := FileIsV2(src)
 	if err != nil {
@@ -290,7 +308,7 @@ func ExportCachedVideoVerified(src, dir, stem string, keys *Keys, wantSize, altS
 			return CachedExport{}, fmt.Errorf("unexpected V2-encrypted video file: %s", filepath.Base(src))
 		}
 		// A V2 file under a video lookup can only be an encrypted cover image.
-		return ExportCachedImageBounds(src, dir, stem, keys, wantSize, altSize, wantMD5, altMD5)
+		return ExportCachedImageWithRing(src, dir, stem, ring, wantSize, altSize, wantMD5, altMD5)
 	}
 	head, err := readHead(src, 16)
 	if err != nil {
@@ -298,7 +316,7 @@ func ExportCachedVideoVerified(src, dir, stem string, keys *Keys, wantSize, altS
 	}
 	f := Classify(head)
 	if srcExt != "mp4" && (f.Kind == WXGF || (f.Kind == Plain && isExportImageExt(f.Ext))) {
-		return ExportCachedImageBounds(src, dir, stem, keys, wantSize, altSize, wantMD5, altMD5)
+		return ExportCachedImageWithRing(src, dir, stem, ring, wantSize, altSize, wantMD5, altMD5)
 	}
 	if f.Kind != Plain || f.Ext != "mp4" {
 		return CachedExport{}, fmt.Errorf("unsupported or corrupt cached video: %s", filepath.Base(src))
@@ -343,16 +361,74 @@ func VerifyStickerBounds(label string, raw, plain []byte, wantSize uint64, wantM
 }
 
 func verifyStickerBounds(label string, raw, plain []byte, wantSize uint64, wantMD5 string) error {
-	if wantSize > 0 && uint64(len(plain)) != wantSize && uint64(len(raw)) != wantSize {
+	return verifyStickerBoundsMulti(label, raw, plain, wantSize, wantMD5, "")
+}
+
+func verifyStickerBoundsMulti(label string, raw, plain []byte, wantSize uint64, wantMD5, altMD5 string) error {
+	isWXGF := DetectExt(plain) == "wxgf"
+	if wantSize > 0 && !isWXGF && uint64(len(plain)) != wantSize && uint64(len(raw)) != wantSize {
 		return fmt.Errorf("%w: cached sticker size mismatch for %s: got %d bytes, want %d", ErrVerificationMismatch, label, len(plain), wantSize)
 	}
-	if IsMediaID(wantMD5) {
+	hasWant := IsMediaID(wantMD5)
+	hasAlt := IsMediaID(altMD5)
+	if hasWant || hasAlt {
 		plainMD5 := md5BytesHex(plain)
-		if plainMD5 != wantMD5 && (bytes.Equal(raw, plain) || md5BytesHex(raw) != wantMD5) {
-			return fmt.Errorf("%w: cached sticker md5 mismatch for %s: got %s, want %s", ErrVerificationMismatch, label, plainMD5, wantMD5)
+		rawMD5 := plainMD5
+		if !bytes.Equal(raw, plain) {
+			rawMD5 = md5BytesHex(raw)
+		}
+		matchWant := hasWant && (plainMD5 == wantMD5 || rawMD5 == wantMD5)
+		matchAlt := hasAlt && (plainMD5 == altMD5 || rawMD5 == altMD5)
+		if !matchWant && !matchAlt {
+			expect := wantMD5
+			if !hasWant {
+				expect = altMD5
+			}
+			return fmt.Errorf("%w: cached sticker md5 mismatch for %s: got %s, want %s", ErrVerificationMismatch, label, plainMD5, expect)
 		}
 	}
 	return nil
+}
+
+// DecodeStickerBytes is the unified sticker decoding and verification gate
+// shared by `tg media` and `tg export`: it unwraps optional outer V2 encryption
+// using ring, unwraps optional inner AES-128-CBC sticker encryption using
+// stickerKey, and verifies size/MD5 bounds before returning the decoded bytes
+// and detected format extension.
+func DecodeStickerBytes(label string, fileData []byte, ring []Keys, stickerKey string, wantSize uint64, wantMD5 string) (plain []byte, ext string, skippedEncrypted bool, err error) {
+	return DecodeStickerBytesMulti(label, fileData, ring, stickerKey, wantSize, wantMD5, "")
+}
+
+// DecodeStickerBytesMulti is DecodeStickerBytes accepting an optional alternate
+// MD5 (such as `<emoji externmd5="..."/>` for WXGF stickers).
+func DecodeStickerBytesMulti(label string, fileData []byte, ring []Keys, stickerKey string, wantSize uint64, wantMD5, altMD5 string) (plain []byte, ext string, skippedEncrypted bool, err error) {
+	rawBytes := fileData
+	if IsV2(fileData) {
+		if len(ring) == 0 {
+			return nil, "", true, nil
+		}
+		dec, derr := DecryptV2Any(fileData, ring)
+		if derr != nil {
+			return nil, "", false, derr
+		}
+		rawBytes = dec.Data
+	}
+	ext = DetectExt(rawBytes)
+	plain = rawBytes
+	if ext == "bin" && stickerKey != "" {
+		if dec, ok := DecryptStickerCBC(rawBytes, stickerKey); ok {
+			if pExt := DetectExt(dec); pExt != "bin" {
+				plain, ext = dec, pExt
+			}
+		}
+	}
+	if err := verifyStickerBoundsMulti(label, rawBytes, plain, wantSize, wantMD5, altMD5); err != nil {
+		return nil, "", false, err
+	}
+	if ext == "bin" {
+		return nil, "", false, errors.New("cached sticker could not be decoded")
+	}
+	return plain, ext, false, nil
 }
 
 // ExportCachedImage exports an image cache candidate into dir as `<stem>.<ext>`,
@@ -372,6 +448,12 @@ func ExportCachedImageVerified(src, dir, stem string, keys *Keys, wantSize uint6
 // ExportCachedImageBounds exports an image or video cover cache candidate into
 // dir as `<stem>.<ext>`, verifying primary or alternate size/MD5 bounds.
 func ExportCachedImageBounds(src, dir, stem string, keys *Keys, wantSize, altSize uint64, wantMD5, altMD5 string) (CachedExport, error) {
+	return ExportCachedImageWithRing(src, dir, stem, keysToRing(keys), wantSize, altSize, wantMD5, altMD5)
+}
+
+// ExportCachedImageWithRing exports an image or video cover cache candidate into
+// dir as `<stem>.<ext>`, trying every V2 key in ring and verifying size/MD5 bounds.
+func ExportCachedImageWithRing(src, dir, stem string, ring []Keys, wantSize, altSize uint64, wantMD5, altMD5 string) (CachedExport, error) {
 	v2, err := FileIsV2(src)
 	if err != nil {
 		return CachedExport{}, err
@@ -417,14 +499,14 @@ func ExportCachedImageBounds(src, dir, stem string, keys *Keys, wantSize, altSiz
 		}
 		return CachedExport{Kind: Written, Path: dest}, nil
 	}
-	if keys == nil {
+	if len(ring) == 0 {
 		return CachedExport{Kind: SkippedEncrypted}, nil
 	}
 	data, err := os.ReadFile(src)
 	if err != nil {
 		return CachedExport{}, fmt.Errorf("read %s: %w", src, err)
 	}
-	dec, err := DecryptV2(data, *keys)
+	dec, err := DecryptV2Any(data, ring)
 	if err != nil {
 		return CachedExport{}, fmt.Errorf("decrypt %s: %w", src, err)
 	}

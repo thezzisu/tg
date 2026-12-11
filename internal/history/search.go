@@ -147,7 +147,7 @@ func sessionDisplay(book contacts.Book, session string, mode contacts.NameMode) 
 	if strings.HasPrefix(session, "Msg_") {
 		for u, c := range book {
 			if msgdb.TableName(u) == session {
-				return c.PersonalName() + " (" + u + ")"
+				return c.DisplayName(mode) + " (" + u + ")"
 			}
 		}
 		return "(?)"
@@ -227,7 +227,8 @@ func searchWith(st *store.Store, s SearchStrategy, tables []string, name2id map[
 		rows = append(rows, r.rows...)
 	}
 	if s == FTSMatch {
-		rows = slices.DeleteFunc(rows, func(r ftsRow) bool { return !strings.Contains(r.content, o.Query) })
+		q, _ := IdeographQuery(o.Query)
+		rows = slices.DeleteFunc(rows, func(r ftsRow) bool { return !strings.Contains(r.content, q) })
 	}
 	return rows, nil
 }
@@ -254,8 +255,9 @@ func searchTable(conn *sqlcipher.Conn, s SearchStrategy, contentTable string, na
 		args = append(args, o.Since.At)
 	}
 	limit := ""
-	if o.Limited {
-		// One extra row tells whether more hits exist.
+	if o.Limited && s != FTSMatch {
+		// One extra row tells whether more hits exist (FTSMatch post-filters
+		// punctuation-separated phrase matches in Go before cutting Limit).
 		limit = " LIMIT " + strconv.Itoa(o.Limit+1)
 	}
 	sql := "SELECT " + columns + " FROM " + table + " WHERE " + where + " ORDER BY " + timeCol + " DESC" + limit

@@ -127,7 +127,7 @@ func (o Options) Validate() error {
 		return err
 	}
 	if len(o.Contains) == 0 && len(o.RawContains) == 0 && len(o.Has) == 0 &&
-		o.Sender == "" && o.Session == "" && !o.Since.Set {
+		strings.TrimSpace(o.Sender) == "" && strings.TrimSpace(o.Session) == "" && !o.Since.Set {
 		return errors.New("refusing to return every message of every chat; " +
 			"pass --session, --contains, --raw-contains, --has, --sender, or --since")
 	}
