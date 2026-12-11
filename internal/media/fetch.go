@@ -27,25 +27,43 @@ const (
 	Original
 )
 
-// CachedImage is one image (or video cover) read from the cache.
+// CachedImage is one image, video cover, or forwarded video read from the cache.
 type CachedImage struct {
 	MIME string
-	// Ext matches MIME: jpg, png, gif or webp.
+	// Ext matches MIME: jpg, png, gif, webp, or mp4.
 	Ext  string
 	Data []byte
-	// Variant names the copy used, e.g. "original", "standard", or "thumbnail".
+	// Variant names the copy used, e.g. "original", "standard", "thumbnail",
+	// "video cover", or "video".
 	Variant string
 }
 
-// ForwardedRef locates one image embedded inside a forwarded chat-history
-// message under `<month>/Rec/<RecordDir>/Img/<Slot>[_t]`.
+// ForwardedKind selects which Rec subdirectory and verification rules a
+// ForwardedRef targets.
+type ForwardedKind int
+
+const (
+	// ForwardedImageKind locates an embedded image under Rec/<dir>/Img/<slot>[_h|_t].
+	ForwardedImageKind ForwardedKind = iota
+	// ForwardedVideoKind locates an embedded video under Rec/<dir>/V/<slot>.mp4.
+	ForwardedVideoKind
+	// ForwardedVideoCoverKind locates an embedded video cover under Rec/<dir>/Img/<slot>_t.
+	ForwardedVideoCoverKind
+)
+
+// ForwardedRef locates one image, video, or video cover embedded inside a
+// forwarded chat-history message under `<month>/Rec/<RecordDir>/`.
 type ForwardedRef struct {
+	Kind      ForwardedKind
 	RecordDir string
 	LocalID   int64
 	Month     string
 	Slot      string
+	DataFmt   string
 	DataSize  uint64
 	ThumbSize uint64
+	FullMD5   string
+	ThumbMD5  string
 }
 
 // IsMediaID reports whether id is a cache id: 32 lowercase hex characters.
@@ -62,16 +80,26 @@ func IsMediaID(id string) bool {
 	return true
 }
 
-// ParseMediaID accepts a bare id or the whole `[img:<id>]` tag, which people
-// and models often copy as is.
+// ParseMediaID accepts a bare id, `cover:<id>`, `[img:<id>]`, or
+// `[video ... <id>]`, which people and models often copy as is.
 func ParseMediaID(raw string) (string, error) {
 	id := strings.TrimSpace(raw)
 	for strings.HasPrefix(id, "[img:") {
 		id = id[len("[img:"):]
 	}
+	if strings.HasPrefix(id, "[video") {
+		inner := strings.TrimRight(strings.TrimPrefix(id, "[video"), "]")
+		for _, tok := range strings.Fields(strings.TrimPrefix(inner, ":")) {
+			cand := strings.TrimPrefix(tok, "cover:")
+			if IsMediaID(cand) {
+				return cand, nil
+			}
+		}
+	}
+	id = strings.TrimPrefix(id, "cover:")
 	id = strings.TrimRight(id, "]")
 	if !IsMediaID(id) {
-		return "", fmt.Errorf("'%s' is not a media id; pass the 32-character id from [img:<id>]", raw)
+		return "", fmt.Errorf("'%s' is not a media id; pass the 32-character id from [img:<id>] or [video ... <id>]", raw)
 	}
 	return id, nil
 }
@@ -195,8 +223,12 @@ func (c *Cache) SetForwardedLoader(fn func() (map[string][]ForwardedRef, error))
 
 // Location is a cached file Find chose.
 type Location struct {
-	Path    string
-	Variant string
+	Path         string
+	Variant      string
+	IsVideo      bool
+	WantSize     uint64
+	WantMD5      string
+	FallbackScan bool
 }
 
 // Find returns the first cached copy of id in variant order.
@@ -266,15 +298,36 @@ func (c *Cache) FindAllForwarded(refs []ForwardedRef, size Size) []Location {
 	}
 	var out []Location
 	seen := map[string]bool{}
-	for _, tier := range forwardedTiers(size) {
-		for _, ref := range refs {
-			if !isValidForwardedSlot(ref.Slot) {
-				continue
+	add := func(loc Location) {
+		if !seen[loc.Path] {
+			seen[loc.Path] = true
+			out = append(out, loc)
+		}
+	}
+
+	var imageRefs []ForwardedRef
+	for _, ref := range refs {
+		if !isValidForwardedSlot(ref.Slot) {
+			continue
+		}
+		switch ref.Kind {
+		case ForwardedImageKind:
+			imageRefs = append(imageRefs, ref)
+		case ForwardedVideoKind:
+			for _, loc := range c.findForwardedVideoLocations(ref) {
+				add(loc)
 			}
-			for _, loc := range c.findForwardedInTierAll(ref, tier) {
-				if !seen[loc.Path] {
-					seen[loc.Path] = true
-					out = append(out, loc)
+		case ForwardedVideoCoverKind:
+			for _, loc := range c.findForwardedVideoCoverLocations(ref) {
+				add(loc)
+			}
+		}
+	}
+	if len(imageRefs) > 0 {
+		for _, tier := range forwardedTiers(size) {
+			for _, ref := range imageRefs {
+				for _, loc := range c.findForwardedInTierAll(ref, tier) {
+					add(loc)
 				}
 			}
 		}
@@ -500,7 +553,209 @@ func safeRecordDir(dir string) string {
 	return dir
 }
 
-// Load returns the image cached under id as JPEG, PNG, GIF or WebP,
+func safeVideoExt(raw string) string {
+	ext := strings.ToLower(strings.TrimLeft(strings.TrimSpace(raw), "."))
+	if ext == "" || len(ext) > 8 {
+		return "mp4"
+	}
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return "mp4"
+		}
+	}
+	return ext
+}
+
+func videoSlotFileNames(slot, dataFmt string) []string {
+	ext := safeVideoExt(dataFmt)
+	if ext == "mp4" {
+		return []string{slot + ".mp4"}
+	}
+	return []string{slot + "." + ext, slot + ".mp4"}
+}
+
+func (c *Cache) findForwardedVideoLocations(ref ForwardedRef) []Location {
+	months := c.orderedAttachMonths(ref.Month)
+	if len(months) == 0 {
+		return nil
+	}
+	names := videoSlotFileNames(ref.Slot, ref.DataFmt)
+	var out []Location
+	if dir := safeRecordDir(ref.RecordDir); dir != "" {
+		for _, m := range months {
+			vDir := filepath.Join(m, "Rec", dir, "V")
+			for _, name := range names {
+				if p := filepath.Join(vDir, name); isFile(p) {
+					out = append(out, Location{
+						Path:     p,
+						Variant:  "video",
+						IsVideo:  true,
+						WantSize: ref.DataSize,
+						WantMD5:  ref.FullMD5,
+					})
+				}
+			}
+		}
+		return out
+	}
+
+	if ref.LocalID > 0 {
+		prefix := strconv.FormatInt(ref.LocalID, 10) + "_"
+		for _, m := range months {
+			recRoot := filepath.Join(m, "Rec")
+			entries, err := os.ReadDir(recRoot)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+					continue
+				}
+				vDir := filepath.Join(recRoot, e.Name(), "V")
+				for _, name := range names {
+					if p := filepath.Join(vDir, name); isFile(p) {
+						out = append(out, Location{
+							Path:     p,
+							Variant:  "video",
+							IsVideo:  true,
+							WantSize: ref.DataSize,
+							WantMD5:  ref.FullMD5,
+						})
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	if ref.DataSize == 0 && !IsMediaID(ref.FullMD5) {
+		return nil
+	}
+	for _, m := range months {
+		recRoot := filepath.Join(m, "Rec")
+		entries, err := os.ReadDir(recRoot)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			vDir := filepath.Join(recRoot, e.Name(), "V")
+			for _, name := range names {
+				p := filepath.Join(vDir, name)
+				if VerifyForwardedVideoFile(p, ref.DataSize, ref.FullMD5) != nil {
+					continue
+				}
+				out = append(out, Location{
+					Path:         p,
+					Variant:      "video",
+					IsVideo:      true,
+					WantSize:     ref.DataSize,
+					WantMD5:      ref.FullMD5,
+					FallbackScan: true,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func (c *Cache) findForwardedVideoCoverLocations(ref ForwardedRef) []Location {
+	months := c.orderedAttachMonths(ref.Month)
+	if len(months) == 0 {
+		return nil
+	}
+	suffixes := []string{"_t", "_t.dat"}
+	var out []Location
+	if dir := safeRecordDir(ref.RecordDir); dir != "" {
+		for _, m := range months {
+			imgDir := filepath.Join(m, "Rec", dir, "Img")
+			for _, suf := range suffixes {
+				if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
+					out = append(out, Location{
+						Path:     p,
+						Variant:  "video cover",
+						WantSize: ref.ThumbSize,
+						WantMD5:  ref.ThumbMD5,
+					})
+				}
+			}
+		}
+		return out
+	}
+
+	if ref.LocalID > 0 {
+		prefix := strconv.FormatInt(ref.LocalID, 10) + "_"
+		for _, m := range months {
+			recRoot := filepath.Join(m, "Rec")
+			entries, err := os.ReadDir(recRoot)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+					continue
+				}
+				imgDir := filepath.Join(recRoot, e.Name(), "Img")
+				for _, suf := range suffixes {
+					if p := filepath.Join(imgDir, ref.Slot+suf); isFile(p) {
+						out = append(out, Location{
+							Path:     p,
+							Variant:  "video cover",
+							WantSize: ref.ThumbSize,
+							WantMD5:  ref.ThumbMD5,
+						})
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+
+	if ref.ThumbSize == 0 && !IsMediaID(ref.ThumbMD5) {
+		return nil
+	}
+	for _, m := range months {
+		recRoot := filepath.Join(m, "Rec")
+		entries, err := os.ReadDir(recRoot)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			imgDir := filepath.Join(recRoot, e.Name(), "Img")
+			for _, suf := range suffixes {
+				p := filepath.Join(imgDir, ref.Slot+suf)
+				if !isFile(p) {
+					continue
+				}
+				if ref.ThumbSize > 0 {
+					if sz, ok := cachedPayloadSize(p); !ok || sz != ref.ThumbSize {
+						continue
+					}
+				}
+				out = append(out, Location{
+					Path:         p,
+					Variant:      "video cover",
+					WantSize:     ref.ThumbSize,
+					WantMD5:      ref.ThumbMD5,
+					FallbackScan: true,
+				})
+			}
+		}
+	}
+	return out
+}
+
+// Load returns the image, video cover, or forwarded video cached under id,
 // decrypting V2 files, converting WXGF pictures, and falling back to lower-tier
 // variants when a preferred copy is corrupt. Errors: ErrNotCached when absent,
 // otherwise a description of why no cached copy could be decoded.
@@ -510,23 +765,60 @@ func (c *Cache) Load(id string, size Size) (CachedImage, error) {
 		return CachedImage{}, err
 	}
 	samples := make([]string, len(locs))
+	allFallback := true
 	for i, loc := range locs {
 		samples[i] = loc.Path
+		if !loc.FallbackScan {
+			allFallback = false
+		}
 	}
 	var firstErr error
+	allMismatch := true
 	for _, loc := range locs {
 		img, err := c.loadLocation(loc, samples)
 		if err == nil {
 			return img, nil
 		}
+		if !errors.Is(err, ErrVerificationMismatch) {
+			allMismatch = false
+		}
 		if firstErr == nil {
 			firstErr = err
 		}
+	}
+	if allFallback && allMismatch {
+		return CachedImage{}, ErrNotCached
 	}
 	return CachedImage{}, firstErr
 }
 
 func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error) {
+	if loc.IsVideo {
+		if err := VerifyForwardedVideoFile(loc.Path, loc.WantSize, loc.WantMD5); err != nil {
+			return CachedImage{}, err
+		}
+		v2, err := FileIsV2(loc.Path)
+		if err != nil {
+			return CachedImage{}, fmt.Errorf("cannot read cached video: %w", err)
+		}
+		if v2 {
+			return CachedImage{}, fmt.Errorf("unexpected V2-encrypted video file: %s", filepath.Base(loc.Path))
+		}
+		data, err := os.ReadFile(loc.Path)
+		if err != nil {
+			return CachedImage{}, fmt.Errorf("cannot read cached video: %w", err)
+		}
+		ext := DetectExt(data)
+		if ext != "mp4" {
+			if _, fileExt := splitName(filepath.Base(loc.Path)); fileExt != "" {
+				ext = strings.ToLower(fileExt)
+			} else {
+				ext = "mp4"
+			}
+		}
+		return CachedImage{MIME: "video/" + ext, Ext: ext, Data: data, Variant: loc.Variant}, nil
+	}
+
 	data, err := os.ReadFile(loc.Path)
 	if err != nil {
 		return CachedImage{}, fmt.Errorf("cannot read cached file: %w", err)
@@ -542,6 +834,9 @@ func (c *Cache) loadLocation(loc Location, samples []string) (CachedImage, error
 			return CachedImage{}, err
 		}
 		data, f = dec.Data, dec.Format
+	}
+	if err := verifyPayloadBounds(filepath.Base(loc.Path), data, loc.WantSize, loc.WantMD5); err != nil {
+		return CachedImage{}, err
 	}
 	if f.Kind == WXGF {
 		ffmpeg, err := FFmpegPath(c.env)

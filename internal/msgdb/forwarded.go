@@ -19,10 +19,38 @@ type ForwardedImageRecord struct {
 	Image      decode.ForwardedImage
 }
 
+// ForwardedVideoRecord pairs one embedded video from a forwarded chat-history
+// message with the outer message metadata needed to locate its Rec MP4 and
+// cover cache files.
+type ForwardedVideoRecord struct {
+	CreateTime int64
+	LocalID    int64
+	RecordDir  string
+	Video      decode.ForwardedVideo
+}
+
+// ForwardedMedia holds all embedded images and videos extracted from a
+// session's forwarded chat-history records.
+type ForwardedMedia struct {
+	Images []ForwardedImageRecord
+	Videos []ForwardedVideoRecord
+}
+
 // ReadForwardedImages scans a session's forwarded chat-history rows (newest
 // first) and extracts every embedded image item together with its Rec
 // attachment directory name.
 func ReadForwardedImages(st *store.Store, username string, jobs int) ([]ForwardedImageRecord, error) {
+	m, err := ReadForwardedMedia(st, username, jobs)
+	if err != nil {
+		return nil, err
+	}
+	return m.Images, nil
+}
+
+// ReadForwardedMedia scans a session's forwarded chat-history rows (newest
+// first) and extracts every embedded image and video item together with its Rec
+// attachment directory name.
+func ReadForwardedMedia(st *store.Store, username string, jobs int) (ForwardedMedia, error) {
 	rows, err := ReadSession(st, username, jobs, SessionOptions{
 		ScanOptions: ScanOptions{
 			BodyLike: []string{"<recorditem"},
@@ -30,7 +58,7 @@ func ReadForwardedImages(st *store.Store, username string, jobs int) ([]Forwarde
 		},
 	})
 	if err != nil {
-		return nil, err
+		return ForwardedMedia{}, err
 	}
 
 	type pendingRow struct {
@@ -39,12 +67,14 @@ func ReadForwardedImages(st *store.Store, username string, jobs int) ([]Forwarde
 		hasLocalID bool
 		recordDir  string
 		images     []decode.ForwardedImage
+		videos     []decode.ForwardedVideo
 	}
 	var pending []pendingRow
 	var missingLocalIDs []int64
 	for _, row := range rows.Rows {
 		images := decode.ExtractForwardedImages(row.LocalType, row.Body)
-		if len(images) == 0 {
+		videos := decode.ExtractForwardedVideos(row.LocalType, row.Body)
+		if len(images) == 0 && len(videos) == 0 {
 			continue
 		}
 		dir := decode.ExtractRecordDir(row.Packed)
@@ -57,10 +87,11 @@ func ReadForwardedImages(st *store.Store, username string, jobs int) ([]Forwarde
 			hasLocalID: row.HasLocalID,
 			recordDir:  dir,
 			images:     images,
+			videos:     videos,
 		})
 	}
 	if len(pending) == 0 {
-		return nil, nil
+		return ForwardedMedia{}, nil
 	}
 
 	var fallbackDirs map[int64]string
@@ -68,7 +99,7 @@ func ReadForwardedImages(st *store.Store, username string, jobs int) ([]Forwarde
 		fallbackDirs = LoadResourceRecordDirs(st, username, missingLocalIDs)
 	}
 
-	var out []ForwardedImageRecord
+	var out ForwardedMedia
 	for _, p := range pending {
 		dir := p.recordDir
 		if dir == "" && p.hasLocalID && fallbackDirs != nil {
@@ -79,11 +110,19 @@ func ReadForwardedImages(st *store.Store, username string, jobs int) ([]Forwarde
 			lid = p.localID
 		}
 		for _, img := range p.images {
-			out = append(out, ForwardedImageRecord{
+			out.Images = append(out.Images, ForwardedImageRecord{
 				CreateTime: p.createTime,
 				LocalID:    lid,
 				RecordDir:  dir,
 				Image:      img,
+			})
+		}
+		for _, vid := range p.videos {
+			out.Videos = append(out.Videos, ForwardedVideoRecord{
+				CreateTime: p.createTime,
+				LocalID:    lid,
+				RecordDir:  dir,
+				Video:      vid,
 			})
 		}
 	}

@@ -339,3 +339,77 @@ func TestExtractForwardedImages(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractAndDecodeForwardedVideos(t *testing.T) {
+	const (
+		vid4Full   = "aaaa1111bbbb2222cccc3333dddd4444"
+		vid4Thumb  = "eeee5555ffff66660000777711118888"
+		vid15Full  = "12121212343434345656565678787878"
+		vid15Thumb = "90909090ababababcbcbcbcbdfdfdfdf"
+	)
+	xml := `wxid_alice:
+<msg><appmsg><title>Chat History</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Chat History</title><datalist count="4">` +
+		`<dataitem datatype="4" dataid="v0"><sourcename>A</sourcename><sourcetime>2026-04-10 10:00</sourcetime><fullmd5>` + vid4Full + `</fullmd5><thumbfullmd5>` + vid4Thumb + `</thumbfullmd5><datasize>204800</datasize><thumbsize>8192</thumbsize><datafmt>mp4</datafmt><duration>75</duration></dataitem>` +
+		`<dataitem datatype="17" dataid="n"><sourcename>B</sourcename><sourcetime>2026-04-10 10:01</sourcetime><recordxml><recordinfo><title>Nested</title><datalist count="1">` +
+		`<dataitem datatype="15" dataid="v15"><sourcename>C</sourcename><sourcetime>2026-04-10 09:30</sourcetime><datadesc>demo clip</datadesc><fullmd5>` + vid15Full + `</fullmd5><thumbfullmd5>` + vid15Thumb + `</thumbfullmd5><datasize>65536</datasize><thumbsize>4096</thumbsize><datafmt>.MP4</datafmt><duration>9</duration></dataitem>` +
+		`</datalist></recordinfo></recordxml></dataitem>` +
+		`<dataitem datatype="4" dataid="legacy"><sourcename>A</sourcename><sourcetime>2026-04-10 10:02</sourcetime></dataitem>` +
+		`<dataitem datatype="4"><sourcename>A</sourcename><sourcetime>2026-04-10 10:03</sourcetime></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+
+	got := ExtractForwardedVideos(19<<32|49, xml)
+	want := []ForwardedVideo{
+		{
+			DataType:     4,
+			Slot:         "0",
+			FullMD5:      vid4Full,
+			ThumbFullMD5: vid4Thumb,
+			DataID:       "v0",
+			DataSize:     204800,
+			ThumbSize:    8192,
+			DataFmt:      "mp4",
+			Duration:     75,
+		},
+		{
+			DataType:     15,
+			Slot:         "1_0",
+			FullMD5:      vid15Full,
+			ThumbFullMD5: vid15Thumb,
+			DataID:       "v15",
+			DataSize:     65536,
+			ThumbSize:    4096,
+			DataFmt:      "mp4",
+			Duration:     9,
+			Title:        "demo clip",
+		},
+		{
+			DataType: 4,
+			Slot:     "2",
+			DataID:   "legacy",
+		},
+		{
+			DataType: 4,
+			Slot:     "3",
+		},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ExtractForwardedVideos got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("video[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	msg := decode(19<<32|49, xml, "", nil)
+	for _, sub := range []string{
+		"[video 1m15s " + vid4Full + " cover:" + vid4Thumb + "]",
+		"[video 0m09s " + vid15Full + " cover:" + vid15Thumb + "] demo clip",
+		"[video legacy]",
+		"[video]",
+	} {
+		if !strings.Contains(msg.Content, sub) {
+			t.Errorf("decoded content missing %q:\n%s", sub, msg.Content)
+		}
+	}
+}

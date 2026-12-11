@@ -57,28 +57,36 @@ func (k MediaKind) StatusString() string {
 // provenance links an attachment outcome back to the message (and optional
 // forwarded-record slot) that referenced it.
 type provenance struct {
-	Category      string
-	MessageIndex  int
-	LocalID       int64
-	Timestamp     int64
-	ForwardedSlot string
-	MediaID       string
-	OriginalName  string
+	Category          string
+	MessageIndex      int
+	LocalID           int64
+	Timestamp         int64
+	ForwardedSlot     string
+	ForwardedDataType int64
+	MediaID           string
+	OriginalName      string
+	ExpectedSize      uint64
+	Format            string
+	Duration          uint32
 }
 
 // MediaOutcome is what happened to one media or attachment item.
 type MediaOutcome struct {
-	Index         int
-	Kind          MediaKind
-	Path          string
-	Err           error
-	Category      string
-	MessageIndex  int
-	LocalID       int64
-	Timestamp     int64
-	ForwardedSlot string
-	MediaID       string
-	OriginalName  string
+	Index             int
+	Kind              MediaKind
+	Path              string
+	Err               error
+	Category          string
+	MessageIndex      int
+	LocalID           int64
+	Timestamp         int64
+	ForwardedSlot     string
+	ForwardedDataType int64
+	MediaID           string
+	OriginalName      string
+	ExpectedSize      uint64
+	Format            string
+	Duration          uint32
 
 	sticker bool
 	hevc    []byte
@@ -86,17 +94,21 @@ type MediaOutcome struct {
 
 func outcomeFrom(index int, kind MediaKind, path string, err error, p provenance) MediaOutcome {
 	return MediaOutcome{
-		Index:         index,
-		Kind:          kind,
-		Path:          path,
-		Err:           err,
-		Category:      p.Category,
-		MessageIndex:  p.MessageIndex,
-		LocalID:       p.LocalID,
-		Timestamp:     p.Timestamp,
-		ForwardedSlot: p.ForwardedSlot,
-		MediaID:       p.MediaID,
-		OriginalName:  p.OriginalName,
+		Index:             index,
+		Kind:              kind,
+		Path:              path,
+		Err:               err,
+		Category:          p.Category,
+		MessageIndex:      p.MessageIndex,
+		LocalID:           p.LocalID,
+		Timestamp:         p.Timestamp,
+		ForwardedSlot:     p.ForwardedSlot,
+		ForwardedDataType: p.ForwardedDataType,
+		MediaID:           p.MediaID,
+		OriginalName:      p.OriginalName,
+		ExpectedSize:      p.ExpectedSize,
+		Format:            p.Format,
+		Duration:          p.Duration,
 	}
 }
 
@@ -144,19 +156,23 @@ type jobKind int
 
 const (
 	jobCached jobKind = iota
+	jobForwardedVideo
 	jobSticker
 )
 
 // mediaJob is one planned media export, numbered from 1.
 type mediaJob struct {
-	index    int
-	order    int
-	kind     jobKind
-	srcs     []string // candidate source paths in quality fallback order
-	category media.Category
-	stem     string
-	sticker  decode.StickerInfo
-	prov     provenance
+	index       int
+	order       int
+	kind        jobKind
+	srcs        []string // candidate source paths in quality fallback order
+	allFallback bool
+	category    media.Category
+	stem        string
+	wantSize    uint64
+	wantMD5     string
+	sticker     decode.StickerInfo
+	prov        provenance
 }
 
 type plannedEntry struct {
@@ -197,10 +213,13 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 	}
 
 	forwardedByID := map[string][]media.ForwardedRef{}
+	forwardedVideosByMD5 := map[string][]media.ForwardedRef{}
+	forwardedCoversByMD5 := map[string][]media.ForwardedRef{}
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
-		embedded := decode.ExtractForwardedImages(m.Type, m.rawBody)
-		if len(embedded) == 0 {
+		embeddedImgs := decode.ExtractForwardedImages(m.Type, m.rawBody)
+		embeddedVids := decode.ExtractForwardedVideos(m.Type, m.rawBody)
+		if len(embeddedImgs) == 0 && len(embeddedVids) == 0 {
 			continue
 		}
 		recordDir := m.recordDir
@@ -208,11 +227,12 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 			recordDir = decode.ExtractRecordDir(m.packed)
 		}
 		month := messageMonth(m)
-		for _, img := range embedded {
+		for _, img := range embeddedImgs {
 			if img.ID == "" || !fileSafeID(img.ID) {
 				continue
 			}
 			forwardedByID[img.ID] = append(forwardedByID[img.ID], media.ForwardedRef{
+				Kind:      media.ForwardedImageKind,
 				RecordDir: recordDir,
 				LocalID:   m.localID,
 				Month:     month,
@@ -221,17 +241,42 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 				ThumbSize: img.ThumbSize,
 			})
 		}
+		for _, vid := range embeddedVids {
+			if media.IsMediaID(vid.FullMD5) {
+				forwardedVideosByMD5[vid.FullMD5] = append(forwardedVideosByMD5[vid.FullMD5], media.ForwardedRef{
+					Kind:      media.ForwardedVideoKind,
+					RecordDir: recordDir,
+					LocalID:   m.localID,
+					Month:     month,
+					Slot:      vid.Slot,
+					DataFmt:   vid.DataFmt,
+					DataSize:  vid.DataSize,
+					FullMD5:   vid.FullMD5,
+				})
+			}
+			if media.IsMediaID(vid.ThumbFullMD5) {
+				forwardedCoversByMD5[vid.ThumbFullMD5] = append(forwardedCoversByMD5[vid.ThumbFullMD5], media.ForwardedRef{
+					Kind:      media.ForwardedVideoCoverKind,
+					RecordDir: recordDir,
+					LocalID:   m.localID,
+					Month:     month,
+					Slot:      vid.Slot,
+					ThumbSize: vid.ThumbSize,
+					ThumbMD5:  vid.ThumbFullMD5,
+				})
+			}
+		}
 	}
 
 	// 1. Top-level and forwarded images.
-	seen := map[string]bool{}
+	seenImages := map[string]bool{}
 	for msgIdx, m := range msgs {
 		if m.Type == 3 {
 			id := mediaIdentifier(m)
-			if id == "" || !fileSafeID(id) || seen[id] {
+			if id == "" || !fileSafeID(id) || seenImages[id] {
 				continue
 			}
-			seen[id] = true
+			seenImages[id] = true
 			prov := provenance{
 				Category:     "image",
 				MessageIndex: msgIdx,
@@ -252,10 +297,10 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 			continue
 		}
 		for _, img := range decode.ExtractForwardedImages(m.Type, m.rawBody) {
-			if img.ID == "" || !fileSafeID(img.ID) || seen[img.ID] {
+			if img.ID == "" || !fileSafeID(img.ID) || seenImages[img.ID] {
 				continue
 			}
-			seen[img.ID] = true
+			seenImages[img.ID] = true
 			prov := provenance{
 				Category:      "image",
 				MessageIndex:  msgIdx,
@@ -285,36 +330,168 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 		}
 	}
 
-	// 2. Top-level videos.
+	// 2. Top-level and forwarded videos (plus forwarded video covers).
+	seenVideos := map[string]bool{}
+	seenCovers := map[string]bool{}
 	for msgIdx, m := range msgs {
-		if m.Type != 43 {
+		if m.Type == 43 {
+			id := mediaIdentifier(m)
+			if id == "" || !fileSafeID(id) || seenVideos[id] {
+				continue
+			}
+			seenVideos[id] = true
+			prov := provenance{
+				Category:     "video",
+				MessageIndex: msgIdx,
+				LocalID:      m.localID,
+				Timestamp:    m.Timestamp,
+				MediaID:      id,
+			}
+			if !src.ok {
+				addSkipped(MediaMissing, missingErr, prov)
+				continue
+			}
+			var cands []string
+			if src.index != nil {
+				cands = src.index.FindAll(media.Video, id)
+			}
+			if len(cands) == 0 {
+				addSkipped(MediaMissing, missingErr, prov)
+				continue
+			}
+			addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Video, stem: id, prov: prov})
 			continue
 		}
-		id := mediaIdentifier(m)
-		if id == "" || !fileSafeID(id) || seen[id] {
+
+		fwdVideos := decode.ExtractForwardedVideos(m.Type, m.rawBody)
+		if len(fwdVideos) == 0 {
 			continue
 		}
-		seen[id] = true
-		prov := provenance{
-			Category:     "video",
-			MessageIndex: msgIdx,
-			LocalID:      m.localID,
-			Timestamp:    m.Timestamp,
-			MediaID:      id,
+		recordDir := m.recordDir
+		if recordDir == "" {
+			recordDir = decode.ExtractRecordDir(m.packed)
 		}
-		if !src.ok {
-			addSkipped(MediaMissing, missingErr, prov)
-			continue
+		month := messageMonth(m)
+		for _, v := range fwdVideos {
+			videoStem, coverStem := forwardedVideoStems(v, username, msgIdx)
+			videoFmt := v.DataFmt
+			if videoFmt == "" {
+				videoFmt = "mp4"
+			}
+
+			if !seenVideos[videoStem] {
+				seenVideos[videoStem] = true
+				videoMediaID := v.FullMD5
+				if videoMediaID == "" {
+					videoMediaID = videoStem
+				}
+				videoProv := provenance{
+					Category:          "video",
+					MessageIndex:      msgIdx,
+					LocalID:           m.localID,
+					Timestamp:         m.Timestamp,
+					ForwardedSlot:     v.Slot,
+					ForwardedDataType: v.DataType,
+					MediaID:           videoMediaID,
+					OriginalName:      v.Title,
+					ExpectedSize:      v.DataSize,
+					Format:            videoFmt,
+					Duration:          v.Duration,
+				}
+				if !src.ok {
+					addSkipped(MediaMissing, missingErr, videoProv)
+				} else {
+					refs := []media.ForwardedRef{{
+						Kind:      media.ForwardedVideoKind,
+						RecordDir: recordDir,
+						LocalID:   m.localID,
+						Month:     month,
+						Slot:      v.Slot,
+						DataFmt:   v.DataFmt,
+						DataSize:  v.DataSize,
+						FullMD5:   v.FullMD5,
+					}}
+					if media.IsMediaID(v.FullMD5) {
+						refs = append(refs, forwardedVideosByMD5[v.FullMD5]...)
+					}
+					var cands []string
+					for _, loc := range src.cache.FindAllForwarded(refs, media.Original) {
+						cands = appendUniquePath(cands, loc.Path)
+					}
+					if len(cands) == 0 {
+						addSkipped(MediaMissing, missingErr, videoProv)
+					} else {
+						addJob(mediaJob{
+							kind:     jobForwardedVideo,
+							srcs:     cands,
+							category: media.Video,
+							stem:     videoStem,
+							wantSize: v.DataSize,
+							wantMD5:  v.FullMD5,
+							prov:     videoProv,
+						})
+					}
+				}
+			}
+
+			if !seenCovers[coverStem] {
+				seenCovers[coverStem] = true
+				coverMediaID := v.ThumbFullMD5
+				if coverMediaID == "" {
+					coverMediaID = coverStem
+				}
+				coverProv := provenance{
+					Category:          "video_cover",
+					MessageIndex:      msgIdx,
+					LocalID:           m.localID,
+					Timestamp:         m.Timestamp,
+					ForwardedSlot:     v.Slot,
+					ForwardedDataType: v.DataType,
+					MediaID:           coverMediaID,
+					OriginalName:      v.Title,
+					ExpectedSize:      v.ThumbSize,
+					Duration:          v.Duration,
+				}
+				if !src.ok {
+					addSkipped(MediaMissing, missingErr, coverProv)
+				} else {
+					refs := []media.ForwardedRef{{
+						Kind:      media.ForwardedVideoCoverKind,
+						RecordDir: recordDir,
+						LocalID:   m.localID,
+						Month:     month,
+						Slot:      v.Slot,
+						ThumbSize: v.ThumbSize,
+						ThumbMD5:  v.ThumbFullMD5,
+					}}
+					if media.IsMediaID(v.ThumbFullMD5) {
+						refs = append(refs, forwardedCoversByMD5[v.ThumbFullMD5]...)
+					}
+					var cands []string
+					allFallback := true
+					for _, loc := range src.cache.FindAllForwarded(refs, media.Original) {
+						cands = appendUniquePath(cands, loc.Path)
+						if !loc.FallbackScan {
+							allFallback = false
+						}
+					}
+					if len(cands) == 0 {
+						addSkipped(MediaMissing, missingErr, coverProv)
+					} else {
+						addJob(mediaJob{
+							kind:        jobCached,
+							srcs:        cands,
+							allFallback: allFallback,
+							category:    media.Image,
+							stem:        coverStem,
+							wantSize:    v.ThumbSize,
+							wantMD5:     v.ThumbFullMD5,
+							prov:        coverProv,
+						})
+					}
+				}
+			}
 		}
-		var cands []string
-		if src.index != nil {
-			cands = src.index.FindAll(media.Video, id)
-		}
-		if len(cands) == 0 {
-			addSkipped(MediaMissing, missingErr, prov)
-			continue
-		}
-		addJob(mediaJob{kind: jobCached, srcs: cands, category: media.Video, stem: id, prov: prov})
 	}
 
 	// 3. Stickers.
@@ -455,6 +632,23 @@ func planMedia(msgs []message, src mediaSources, username string) mediaPlan {
 	return plan
 }
 
+func forwardedVideoStems(v decode.ForwardedVideo, username string, msgIdx int) (videoStem, coverStem string) {
+	switch {
+	case v.FullMD5 != "" && fileSafeID(v.FullMD5):
+		videoStem = v.FullMD5
+	case v.DataID != "" && fileSafeID(v.DataID):
+		videoStem = v.DataID
+	default:
+		videoStem = fmt.Sprintf("%s_Video_%d_m%d_%s", decode.SanitizeFilename(username), v.DataType, msgIdx+1, strings.ReplaceAll(v.Slot, "_", "-"))
+	}
+	if v.ThumbFullMD5 != "" && fileSafeID(v.ThumbFullMD5) && v.ThumbFullMD5 != videoStem {
+		coverStem = v.ThumbFullMD5
+	} else {
+		coverStem = videoStem + "_cover"
+	}
+	return videoStem, coverStem
+}
+
 func resolveImageCandidates(src mediaSources, id string) []string {
 	var cands []string
 	if media.IsMediaID(id) && src.cache != nil {
@@ -572,16 +766,14 @@ func exportMedia(e env.Env, src mediaSources, plan mediaPlan, dir, username stri
 
 	var keys *media.Keys
 	var samples []string
-	cached := false
+	needKeys := false
 	for _, j := range plan.jobs {
-		if j.kind == jobCached {
-			cached = true
-			if j.category != media.File {
-				samples = append(samples, j.srcs...)
-			}
+		if j.kind == jobCached && j.category != media.File {
+			needKeys = true
+			samples = append(samples, j.srcs...)
 		}
 	}
-	if cached {
+	if needKeys {
 		if k, err := media.FindKeys(e, src.base, samples); err != nil {
 			logx.Warnf("Cannot derive media decryption keys: %v", err)
 		} else {
@@ -638,9 +830,12 @@ func exportCachedJob(j mediaJob, dir string, keys *media.Keys, ffmpeg func() (st
 	for idx, src := range j.srcs {
 		var c media.CachedExport
 		var err error
-		if j.category == media.Image {
-			c, err = media.ExportCachedImage(src, dir, j.stem, keys)
-		} else {
+		switch {
+		case j.kind == jobForwardedVideo:
+			c, err = media.ExportForwardedVideo(src, dir, j.stem, j.wantSize, j.wantMD5)
+		case j.category == media.Image:
+			c, err = media.ExportCachedImageVerified(src, dir, j.stem, keys, j.wantSize, j.wantMD5)
+		default:
 			c, err = media.ExportCached(src, dir, j.stem, keys)
 		}
 		if err != nil {
@@ -687,6 +882,9 @@ func exportCachedJob(j mediaJob, dir string, keys *media.Keys, ffmpeg func() (st
 	}
 	if sawSkippedEncrypted && firstErr == nil {
 		return outcomeFrom(j.index, MediaSkippedEncrypted, "", errors.New("media decryption keys are unavailable"), j.prov)
+	}
+	if j.allFallback && errors.Is(firstErr, media.ErrVerificationMismatch) {
+		return outcomeFrom(0, MediaMissing, "", errors.New("not in the local cache"), j.prov)
 	}
 	return outcomeFrom(j.index, MediaFailed, "", firstErr, j.prov)
 }

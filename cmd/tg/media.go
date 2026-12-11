@@ -44,24 +44,53 @@ func runMedia(e env.Env, src *sourceFlags, session string, rawIDs []string, outp
 		loc = time.UTC
 	}
 	cache.SetForwardedLoader(func() (map[string][]media.ForwardedRef, error) {
-		records, err := msgdb.ReadForwardedImages(st, ref.Username, int(src.jobs))
+		fwd, err := msgdb.ReadForwardedMedia(st, ref.Username, int(src.jobs))
 		if err != nil {
 			return nil, err
 		}
 		refs := map[string][]media.ForwardedRef{}
-		for _, rec := range records {
-			month := ""
-			if rec.CreateTime > 0 {
-				month = time.Unix(rec.CreateTime, 0).In(loc).Format("2006-01")
+		formatMonth := func(ts int64) string {
+			if ts <= 0 {
+				return ""
 			}
+			return time.Unix(ts, 0).In(loc).Format("2006-01")
+		}
+		for _, rec := range fwd.Images {
 			refs[rec.Image.ID] = append(refs[rec.Image.ID], media.ForwardedRef{
+				Kind:      media.ForwardedImageKind,
 				RecordDir: rec.RecordDir,
 				LocalID:   rec.LocalID,
-				Month:     month,
+				Month:     formatMonth(rec.CreateTime),
 				Slot:      rec.Image.Slot,
 				DataSize:  rec.Image.DataSize,
 				ThumbSize: rec.Image.ThumbSize,
 			})
+		}
+		for _, rec := range fwd.Videos {
+			month := formatMonth(rec.CreateTime)
+			if media.IsMediaID(rec.Video.FullMD5) {
+				refs[rec.Video.FullMD5] = append(refs[rec.Video.FullMD5], media.ForwardedRef{
+					Kind:      media.ForwardedVideoKind,
+					RecordDir: rec.RecordDir,
+					LocalID:   rec.LocalID,
+					Month:     month,
+					Slot:      rec.Video.Slot,
+					DataFmt:   rec.Video.DataFmt,
+					DataSize:  rec.Video.DataSize,
+					FullMD5:   rec.Video.FullMD5,
+				})
+			}
+			if media.IsMediaID(rec.Video.ThumbFullMD5) {
+				refs[rec.Video.ThumbFullMD5] = append(refs[rec.Video.ThumbFullMD5], media.ForwardedRef{
+					Kind:      media.ForwardedVideoCoverKind,
+					RecordDir: rec.RecordDir,
+					LocalID:   rec.LocalID,
+					Month:     month,
+					Slot:      rec.Video.Slot,
+					ThumbSize: rec.Video.ThumbSize,
+					ThumbMD5:  rec.Video.ThumbFullMD5,
+				})
+			}
 		}
 		return refs, nil
 	})

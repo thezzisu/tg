@@ -499,3 +499,8 @@ func md5FileHex(path string) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+func md5BytesHex(data []byte) string {
+	sum := md5.Sum(data)
+	return hex.EncodeToString(sum[:])
+}

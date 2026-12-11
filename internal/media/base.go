@@ -229,15 +229,85 @@ func isExportImageExt(ext string) bool {
 	return false
 }
 
+// ErrVerificationMismatch indicates a cached file failed size or MD5 verification.
+var ErrVerificationMismatch = errors.New("payload verification mismatch")
+
+// VerifyForwardedVideoFile checks that path is a regular file matching wantSize
+// (when > 0) and wantMD5 (when a 32-hex media id).
+func VerifyForwardedVideoFile(path string, wantSize uint64, wantMD5 string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() < 0 {
+		return fmt.Errorf("not a regular file: %s", filepath.Base(path))
+	}
+	if wantSize > 0 && uint64(st.Size()) != wantSize {
+		return fmt.Errorf("%w: cached video size mismatch for %s: got %d bytes, want %d", ErrVerificationMismatch, filepath.Base(path), st.Size(), wantSize)
+	}
+	if IsMediaID(wantMD5) {
+		got := md5FileHex(path)
+		if got != wantMD5 {
+			return fmt.Errorf("%w: cached video md5 mismatch for %s: got %s, want %s", ErrVerificationMismatch, filepath.Base(path), got, wantMD5)
+		}
+	}
+	return nil
+}
+
+// ExportForwardedVideo verifies src's byte size and MD5 digest and copies it
+// into dir as `<stem>.<ext>`.
+func ExportForwardedVideo(src, dir, stem string, wantSize uint64, wantMD5 string) (CachedExport, error) {
+	if err := VerifyForwardedVideoFile(src, wantSize, wantMD5); err != nil {
+		return CachedExport{}, err
+	}
+	v2, err := FileIsV2(src)
+	if err != nil {
+		return CachedExport{}, err
+	}
+	if v2 {
+		return CachedExport{}, fmt.Errorf("unexpected V2-encrypted video file: %s", filepath.Base(src))
+	}
+	p, err := copyPlain(src, dir, stem)
+	return CachedExport{Kind: Written, Path: p}, err
+}
+
+func verifyPayloadBounds(label string, payload []byte, wantSize uint64, wantMD5 string) error {
+	if wantSize > 0 && uint64(len(payload)) != wantSize {
+		return fmt.Errorf("%w: cached image size mismatch for %s: got %d bytes, want %d", ErrVerificationMismatch, label, len(payload), wantSize)
+	}
+	if IsMediaID(wantMD5) {
+		if got := md5BytesHex(payload); got != wantMD5 {
+			return fmt.Errorf("%w: cached image md5 mismatch for %s: got %s, want %s", ErrVerificationMismatch, label, got, wantMD5)
+		}
+	}
+	return nil
+}
+
 // ExportCachedImage exports an image cache candidate into dir as `<stem>.<ext>`,
 // returning an error when src is corrupt or not a recognized image format so
 // callers can fall back to lower-tier variants (e.g. `_h.dat` -> `.dat` -> `_t.dat`).
 func ExportCachedImage(src, dir, stem string, keys *Keys) (CachedExport, error) {
+	return ExportCachedImageVerified(src, dir, stem, keys, 0, "")
+}
+
+// ExportCachedImageVerified exports an image or video cover cache candidate into
+// dir as `<stem>.<ext>`, optionally verifying the decrypted payload's byte size
+// and MD5 digest before WXGF conversion or file output.
+func ExportCachedImageVerified(src, dir, stem string, keys *Keys, wantSize uint64, wantMD5 string) (CachedExport, error) {
 	v2, err := FileIsV2(src)
 	if err != nil {
 		return CachedExport{}, err
 	}
 	if !v2 {
+		if wantSize > 0 || IsMediaID(wantMD5) {
+			raw, err := os.ReadFile(src)
+			if err != nil {
+				return CachedExport{}, fmt.Errorf("read %s: %w", src, err)
+			}
+			if err := verifyPayloadBounds(filepath.Base(src), raw, wantSize, wantMD5); err != nil {
+				return CachedExport{}, err
+			}
+		}
 		head, err := readHead(src, 16)
 		if err != nil {
 			return CachedExport{}, fmt.Errorf("read %s: %w", src, err)
@@ -279,6 +349,9 @@ func ExportCachedImage(src, dir, stem string, keys *Keys) (CachedExport, error) 
 	dec, err := DecryptV2(data, *keys)
 	if err != nil {
 		return CachedExport{}, fmt.Errorf("decrypt %s: %w", src, err)
+	}
+	if err := verifyPayloadBounds(filepath.Base(src), dec.Data, wantSize, wantMD5); err != nil {
+		return CachedExport{}, err
 	}
 	if dec.Format.Kind == WXGF {
 		hevc, err := WXGFPartition(dec.Data)

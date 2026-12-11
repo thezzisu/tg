@@ -41,11 +41,23 @@ func runExport(e env.Env, src *sourceFlags, session, output string, jsonMode boo
 			if m.ForwardedSlot != "" {
 				item["forwarded_slot"] = m.ForwardedSlot
 			}
+			if m.ForwardedDataType > 0 {
+				item["forwarded_datatype"] = m.ForwardedDataType
+			}
 			if m.MediaID != "" {
 				item["media_id"] = m.MediaID
 			}
 			if m.OriginalName != "" {
 				item["original_name"] = m.OriginalName
+			}
+			if m.ExpectedSize > 0 {
+				item["expected_size"] = m.ExpectedSize
+			}
+			if m.Format != "" {
+				item["format"] = m.Format
+			}
+			if m.Duration > 0 {
+				item["duration"] = m.Duration
 			}
 			if m.Kind == export.MediaWritten {
 				writtenCount++

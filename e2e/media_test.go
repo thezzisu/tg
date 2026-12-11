@@ -600,3 +600,248 @@ func TestImageVariantPriorityAndCorruptFallback(t *testing.T) {
 	assertFile(t, filepath.Join(exportOut, "media", hdVsThumbID+".png"), pngBytes, 0)
 	assertFile(t, filepath.Join(exportOut, "media", corruptHDID+".jpg"), jpegBytes, 0)
 }
+
+func TestForwardedVideosMixedRecordMediaAndExport(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+
+	const (
+		acctID     = "wxid_fwdvidowner"
+		acctFolder = acctID + "_v202"
+		chatUser   = "wxid_vidpeer"
+		recDir1    = "rec_mixed_001"
+		recDir2    = "rec_videos_002"
+		kvCode     = uint64(1020215821)
+	)
+
+	md5HexOf := func(b []byte) string {
+		s := md5.Sum(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	imgPlain := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x51}, 4096-4)...)
+	imgID := md5HexOf(imgPlain)
+	pdfBytes := []byte("%PDF-1.7 mixed forward doc\n")
+	pdfMD5 := md5HexOf(pdfBytes)
+
+	// Four forwarded videos covering datatype 4 & 15 and all 4 MP4/cover presence combinations:
+	//   v1 (msgIdx=1, slot="2", datatype=4):  MP4 present + Cover present
+	//   v2 (msgIdx=1, slot="3", datatype=15): MP4 missing + Cover present
+	//   v3 (msgIdx=2, slot="0", datatype=4):  MP4 present + Cover missing
+	//   v4 (msgIdx=2, slot="1", datatype=15): MP4 missing + Cover missing
+	// Plus v5 (msgIdx=2, slot="2", datatype=4): tampered MP4 digest to verify digest checking rejects corrupt files.
+	mp4Header := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}
+	v1MP4 := append(append([]byte(nil), mp4Header...), bytes.Repeat([]byte{0x11}, 2048)...)
+	v1Cover := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x21}, 1200-4)...)
+	v1FullMD5, v1ThumbMD5 := md5HexOf(v1MP4), md5HexOf(v1Cover)
+
+	v2MP4 := append(append([]byte(nil), mp4Header...), bytes.Repeat([]byte{0x12}, 1536)...)
+	v2Cover := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x22}, 900-4)...)
+	v2FullMD5, v2ThumbMD5 := md5HexOf(v2MP4), md5HexOf(v2Cover)
+
+	v3MP4 := append(append([]byte(nil), mp4Header...), bytes.Repeat([]byte{0x13}, 1024)...)
+	v3Cover := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x23}, 800-4)...)
+	v3FullMD5, v3ThumbMD5 := md5HexOf(v3MP4), md5HexOf(v3Cover)
+
+	v4FullMD5 := "44444444444444444444444444444444"
+	v4ThumbMD5 := "55555555555555555555555555555555"
+
+	v5BadOnDisk := append(append([]byte(nil), mp4Header...), bytes.Repeat([]byte{0x99}, 512)...)
+	v5ExpectedMD5 := "66666666666666666666666666666666"
+	v5ThumbMD5 := "77777777777777777777777777777777"
+
+	mixedRecordXML := `<msg><appmsg><title>Mixed Forward</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Mixed Forward</title><datalist count="4">` +
+		`<dataitem datatype="2" dataid="m0"><sourcename>Peer</sourcename><sourcetime>2026-04-10 11:00</sourcetime><fullmd5>` + imgID + `</fullmd5><datasize>4096</datasize></dataitem>` +
+		`<dataitem datatype="8" dataid="m1"><sourcename>Peer</sourcename><sourcetime>2026-04-10 11:01</sourcetime><datatitle>guide.pdf</datatitle><datafmt>pdf</datafmt><fullmd5>` + pdfMD5 + `</fullmd5><datasize>` + fmt.Sprintf("%d", len(pdfBytes)) + `</datasize></dataitem>` +
+		`<dataitem datatype="4" dataid="m2"><sourcename>Peer</sourcename><sourcetime>2026-04-10 11:02</sourcetime><fullmd5>` + v1FullMD5 + `</fullmd5><thumbfullmd5>` + v1ThumbMD5 + `</thumbfullmd5><datasize>` + fmt.Sprintf("%d", len(v1MP4)) + `</datasize><thumbsize>` + fmt.Sprintf("%d", len(v1Cover)) + `</thumbsize><datafmt>mp4</datafmt><duration>15</duration></dataitem>` +
+		`<dataitem datatype="15" dataid="m3"><sourcename>Peer</sourcename><sourcetime>2026-04-10 11:03</sourcetime><fullmd5>` + v2FullMD5 + `</fullmd5><thumbfullmd5>` + v2ThumbMD5 + `</thumbfullmd5><datasize>` + fmt.Sprintf("%d", len(v2MP4)) + `</datasize><thumbsize>` + fmt.Sprintf("%d", len(v2Cover)) + `</thumbsize><datafmt>mp4</datafmt><duration>8</duration></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+
+	secondRecordXML := `<msg><appmsg><title>Video Matrix</title><type>19</type><recorditem><![CDATA[<recordinfo><title>Video Matrix</title><datalist count="3">` +
+		`<dataitem datatype="4" dataid="s0"><sourcename>Peer</sourcename><sourcetime>2026-04-10 12:00</sourcetime><fullmd5>` + v3FullMD5 + `</fullmd5><thumbfullmd5>` + v3ThumbMD5 + `</thumbfullmd5><datasize>` + fmt.Sprintf("%d", len(v3MP4)) + `</datasize><thumbsize>` + fmt.Sprintf("%d", len(v3Cover)) + `</thumbsize><datafmt>mp4</datafmt><duration>63</duration></dataitem>` +
+		`<dataitem datatype="15" dataid="s1"><sourcename>Peer</sourcename><sourcetime>2026-04-10 12:01</sourcetime><fullmd5>` + v4FullMD5 + `</fullmd5><thumbfullmd5>` + v4ThumbMD5 + `</thumbfullmd5><datasize>4096</datasize><thumbsize>512</thumbsize><datafmt>mp4</datafmt><duration>5</duration></dataitem>` +
+		`<dataitem datatype="4" dataid="s2"><sourcename>Peer</sourcename><sourcetime>2026-04-10 12:02</sourcetime><fullmd5>` + v5ExpectedMD5 + `</fullmd5><thumbfullmd5>` + v5ThumbMD5 + `</thumbfullmd5><datasize>` + fmt.Sprintf("%d", len(v5BadOnDisk)) + `</datasize><thumbsize>512</thumbsize><datafmt>mp4</datafmt><duration>3</duration></dataitem>` +
+		`</datalist></recordinfo>]]></recorditem></appmsg></msg>`
+
+	accountParent := paths.DocumentsAccountFilesDir(e.Home)
+	dbDir, stateDB := buildCustomAccountStore(t, accountParent, acctFolder, chatUser, "VidPeer", []msg{
+		{1, 1, ts("2026-04-10 10:55:00"), chatUser, "opening message", nil, nil},
+		{2, 19<<32 | 49, ts("2026-04-10 11:05:00"), chatUser, mixedRecordXML, nil, packedRecord(recDir1)},
+		{3, 19<<32 | 49, ts("2026-04-10 12:05:00"), chatUser, secondRecordXML, nil, packedRecord(recDir2)},
+	})
+
+	// 1. `tg query --has video` finds both forwarded records even before cache layout.
+	qv := e.run(t, "query", "--session", chatUser, "--has", "video", "--format", "json", "--fields", "timestamp",
+		"--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	if rows := strings.Count(qv.Stdout, "\n"); rows != 2 {
+		t.Fatalf("query --has video rows = %d, want 2:\n%s", rows, qv.Stdout)
+	}
+
+	// Lay out kvcomm and Rec/<recDir>/{Img,V,F}.
+	accountBase := filepath.Join(accountParent, acctFolder)
+	kvDir := filepath.Join(accountBase, "net", "kvcomm")
+	if runtime.GOOS != "windows" {
+		kvDirs := paths.KVCommCandidateDirsForAccount(e.Home, accountBase)
+		if len(kvDirs) == 0 {
+			t.Fatal("no kvcomm candidate dirs")
+		}
+		kvDir = kvDirs[0]
+	}
+	if err := os.MkdirAll(kvDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kvDir, fmt.Sprintf("key_%d_0_1_1700000000_1_3600_input.statistic", kvCode)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	chatSum := md5.Sum([]byte(chatUser))
+	monthRec := filepath.Join(accountBase, "msg", "attach", hex.EncodeToString(chatSum[:]), "2026-04", "Rec")
+	for path, data := range map[string][]byte{
+		filepath.Join(monthRec, recDir1, "Img", "0"):            v2EncryptForTest(kvCode, acctID, imgPlain),
+		filepath.Join(monthRec, recDir1, "F", "1", "guide.pdf"): pdfBytes,
+		filepath.Join(monthRec, recDir1, "V", "2.mp4"):          v1MP4,
+		filepath.Join(monthRec, recDir1, "Img", "2_t"):          v2EncryptForTest(kvCode, acctID, v1Cover),
+		filepath.Join(monthRec, recDir1, "Img", "3_t"):          v2EncryptForTest(kvCode, acctID, v2Cover),
+		filepath.Join(monthRec, recDir2, "V", "0.mp4"):          v3MP4,
+		filepath.Join(monthRec, recDir2, "V", "2.mp4"):          v5BadOnDisk,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 2. `tg media` saves present forwarded MP4s & covers and rejects missing/tampered items.
+	mediaOut := filepath.Join(e.Tmp, "fwd-vid-media")
+	mr := e.run(t, "media", chatUser,
+		v1FullMD5, "cover:"+v1ThumbMD5, v2ThumbMD5, v3FullMD5,
+		"--output", mediaOut, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+	mr.stdoutHas(t,
+		v1FullMD5+"  video  ",
+		v1ThumbMD5+"  video cover  ",
+		v2ThumbMD5+"  video cover  ",
+		v3FullMD5+"  video  ",
+	)
+	assertFile(t, filepath.Join(mediaOut, v1FullMD5+".mp4"), v1MP4, 0o600)
+	assertFile(t, filepath.Join(mediaOut, v1ThumbMD5+".jpg"), v1Cover, 0o600)
+	assertFile(t, filepath.Join(mediaOut, v2ThumbMD5+".jpg"), v2Cover, 0o600)
+	assertFile(t, filepath.Join(mediaOut, v3FullMD5+".mp4"), v3MP4, 0o600)
+
+	// Missing MP4 (v2FullMD5), missing cover (v3ThumbMD5), and tampered MP4 (v5ExpectedMD5) fail cleanly.
+	mrMissing := e.run(t, "media", chatUser, v2FullMD5, v3ThumbMD5, v5ExpectedMD5,
+		"--output", mediaOut, "--json", "--db-dir", dbDir, "--state-db", stateDB)
+	if mrMissing.Code != 1 {
+		t.Fatalf("expected non-zero exit for missing/tampered media, got %d:\n%s", mrMissing.Code, mrMissing.Stdout)
+	}
+	if _, err := os.Stat(filepath.Join(mediaOut, v5ExpectedMD5+".mp4")); err == nil {
+		t.Fatalf("tampered MP4 must not be written by tg media")
+	}
+
+	// 3. `tg export --json` archives image, PDF, present MP4s, present covers, and tracks missing/failed statuses.
+	archiveOut := filepath.Join(e.Tmp, "fwd-vid-export")
+	er := e.run(t, "export", chatUser, "--output", archiveOut, "--json", "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
+
+	txtBytes, err := os.ReadFile(filepath.Join(archiveOut, "chat.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := string(txtBytes)
+	for _, wantLine := range []string{
+		"[img:" + imgID + "]",
+		"[file] guide.pdf",
+		"[video 0m15s " + v1FullMD5 + " cover:" + v1ThumbMD5 + "]",
+		"[video 0m08s " + v2FullMD5 + " cover:" + v2ThumbMD5 + "]",
+		"[video 1m03s " + v3FullMD5 + " cover:" + v3ThumbMD5 + "]",
+		"[video 0m05s " + v4FullMD5 + " cover:" + v4ThumbMD5 + "]",
+	} {
+		if !strings.Contains(txt, wantLine) {
+			t.Errorf("chat.txt missing %q:\n%s", wantLine, txt)
+		}
+	}
+
+	assertFile(t, filepath.Join(archiveOut, "media", imgID+".jpg"), imgPlain, 0)
+	assertFile(t, filepath.Join(archiveOut, "media", v1FullMD5+".mp4"), v1MP4, 0)
+	assertFile(t, filepath.Join(archiveOut, "media", v1ThumbMD5+".jpg"), v1Cover, 0)
+	assertFile(t, filepath.Join(archiveOut, "media", v2ThumbMD5+".jpg"), v2Cover, 0)
+	assertFile(t, filepath.Join(archiveOut, "media", v3FullMD5+".mp4"), v3MP4, 0)
+	if _, err := os.Stat(filepath.Join(archiveOut, "media", v5ExpectedMD5+".mp4")); err == nil {
+		t.Fatalf("tampered MP4 must not be written to export media/")
+	}
+
+	type manifestItem struct {
+		Status            string `json:"status"`
+		Category          string `json:"category"`
+		MessageIndex      int    `json:"message_index"`
+		LocalID           int64  `json:"local_id"`
+		ForwardedSlot     string `json:"forwarded_slot"`
+		ForwardedDataType int64  `json:"forwarded_datatype"`
+		MediaID           string `json:"media_id"`
+		OriginalName      string `json:"original_name"`
+		ExpectedSize      uint64 `json:"expected_size"`
+		Format            string `json:"format"`
+		Duration          uint32 `json:"duration"`
+		Name              string `json:"name"`
+		Error             string `json:"error"`
+	}
+	var doc struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status           string         `json:"status"`
+			MediaStatus      string         `json:"media_status"`
+			MediaCount       int            `json:"media_count"`
+			MediaTotal       int            `json:"media_total"`
+			MediaUnavailable int            `json:"media_unavailable"`
+			Media            []manifestItem `json:"media"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(er.Stdout), &doc); err != nil {
+		t.Fatalf("export --json: %v\n%s", err, er.Stdout)
+	}
+	// Total items = 1 image + 5*2 (video + video_cover) + 1 PDF = 12; exported = 1 image + 2 MP4 + 2 covers + 1 PDF = 6.
+	if !doc.Success || doc.Data.Status != "partial" || doc.Data.MediaStatus != "partial" ||
+		doc.Data.MediaCount != 6 || doc.Data.MediaTotal != 12 || doc.Data.MediaUnavailable != 6 {
+		t.Fatalf("unexpected export --json summary: %+v\nraw:\n%s", doc.Data, er.Stdout)
+	}
+
+	byKey := map[string]manifestItem{}
+	var pdfName string
+	for _, it := range doc.Data.Media {
+		byKey[it.Category+":"+it.MediaID] = it
+		if it.Category == "file" && it.OriginalName == "guide.pdf" {
+			pdfName = it.Name
+		}
+	}
+	if pdfName == "" {
+		t.Fatalf("missing exported guide.pdf entry in manifest: %+v", doc.Data.Media)
+	}
+	assertFile(t, filepath.Join(archiveOut, "media", pdfName), pdfBytes, 0)
+
+	checkEntry := func(key, wantStatus string, wantMsgIdx int, wantSlot string, wantDT int64, wantDur uint32, wantName string) {
+		t.Helper()
+		it, ok := byKey[key]
+		if !ok {
+			t.Fatalf("manifest missing key %q in %+v", key, doc.Data.Media)
+		}
+		if it.Status != wantStatus || it.MessageIndex != wantMsgIdx || it.ForwardedSlot != wantSlot ||
+			it.ForwardedDataType != wantDT || it.Duration != wantDur || it.Name != wantName {
+			t.Errorf("manifest[%s] = %+v; want status=%s msgIdx=%d slot=%s dt=%d dur=%d name=%s",
+				key, it, wantStatus, wantMsgIdx, wantSlot, wantDT, wantDur, wantName)
+		}
+	}
+
+	// Message index 1 (mixed record: slot 2 datatype 4 both present; slot 3 datatype 15 MP4 missing + cover present).
+	checkEntry("video:"+v1FullMD5, "exported", 1, "2", 4, 15, v1FullMD5+".mp4")
+	checkEntry("video_cover:"+v1ThumbMD5, "exported", 1, "2", 4, 15, v1ThumbMD5+".jpg")
+	checkEntry("video:"+v2FullMD5, "missing", 1, "3", 15, 8, "")
+	checkEntry("video_cover:"+v2ThumbMD5, "exported", 1, "3", 15, 8, v2ThumbMD5+".jpg")
+
+	// Message index 2 (slot 0 datatype 4 MP4 present + cover missing; slot 1 datatype 15 both missing; slot 2 tampered MP4).
+	checkEntry("video:"+v3FullMD5, "exported", 2, "0", 4, 63, v3FullMD5+".mp4")
+	checkEntry("video_cover:"+v3ThumbMD5, "missing", 2, "0", 4, 63, "")
+	checkEntry("video:"+v4FullMD5, "missing", 2, "1", 15, 5, "")
+	checkEntry("video_cover:"+v4ThumbMD5, "missing", 2, "1", 15, 5, "")
+	checkEntry("video:"+v5ExpectedMD5, "failed", 2, "2", 4, 3, "")
+	checkEntry("video_cover:"+v5ThumbMD5, "missing", 2, "2", 4, 3, "")
+}

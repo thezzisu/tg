@@ -160,7 +160,8 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 		recordDir := decode.ExtractRecordDir(row.Packed)
 		if recordDir == "" && localID > 0 &&
 			(len(decode.ExtractForwardedImages(row.LocalType, row.Body)) > 0 ||
-				len(decode.ExtractForwardedFiles(row.LocalType, row.Body)) > 0) {
+				len(decode.ExtractForwardedFiles(row.LocalType, row.Body)) > 0 ||
+				len(decode.ExtractForwardedVideos(row.LocalType, row.Body)) > 0) {
 			missingRecordLocalIDs = append(missingRecordLocalIDs, localID)
 		}
 		// The archive shows voice messages without their [voice:id] tag;

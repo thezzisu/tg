@@ -28,7 +28,7 @@ tg export 123456789@chatroom --output exported/group-backup --json
    - `chat.csv`: UTF-8 with BOM (`Time,Sender,Type,Content`) ready for Excel/Numbers
    - `chat.json`: full structured array (`time`, `timestamp`, `sender`, `type`, `type_name`, `content`)
    - `media/`:
-     - Images and videos: `<32-hex-id>.<ext>`, matching `[img:<id>]` and `[video ... <id>]` placeholders in `chat.txt`
+     - Images and videos: `<32-hex-id>.<ext>`, matching `[img:<id>]`, `[video WxH <id>]`, and forwarded `[video MmSSs <fullmd5> cover:<thumbfullmd5>]` placeholders in `chat.txt`
      - Stickers: `<session>_Sticker_47_<NNNN>.<ext>` (AES-CBC decrypted; `wxgf` HEVC converted to `.jpg`)
      - Files: `<session>_File_<type>_<NNNN>.<ext>`
      - Voices: `<session>_Voice_34_<NNNN>_<local_id>.wav` (24 kHz 16-bit mono WAV, or `.amr` / `.silk` fallback if corrupt)

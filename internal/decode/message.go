@@ -838,7 +838,9 @@ func needsTimestamp(b tgtime.Bucket) bool {
 
 func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool, ctx Ctx, depth int) string {
 	if desc, ok := ExtractXMLTag(itemXML, "datadesc"); ok {
-		return decodeEmbeddedHistoryText(desc, ctx, depth)
+		if !hasDatatype || (datatype != 4 && datatype != 15) || strings.Contains(desc, "<recordinfo") {
+			return decodeEmbeddedHistoryText(desc, ctx, depth)
+		}
 	}
 	title, ok := ExtractXMLTag(itemXML, "datatitle")
 	if !ok {
@@ -852,7 +854,7 @@ func decodeChatHistoryItemBody(itemXML string, datatype int64, hasDatatype bool,
 		case 3:
 			return fallbackTagWithTitle("voice", title)
 		case 4, 15:
-			return fallbackTagWithTitle("video", title)
+			return parseForwardedVideoItem("", itemXML, datatype).Display()
 		case 5:
 			return fallbackTagWithTitle("link", title)
 		case 6:
@@ -924,6 +926,110 @@ type ForwardedFile struct {
 	MD5      string
 	Slot     string
 	DataSize uint64
+}
+
+// ForwardedVideo is a video item (`datatype="4"` or `datatype="15"`) embedded
+// in a forwarded chat-history record (`appmsg` type 19), paired with its
+// positional slot under `Rec/<dir>/V/<Slot>.mp4` and `Rec/<dir>/Img/<Slot>_t`.
+type ForwardedVideo struct {
+	DataType     int64
+	Slot         string
+	FullMD5      string
+	ThumbFullMD5 string
+	DataID       string
+	DataSize     uint64
+	ThumbSize    uint64
+	DataFmt      string
+	Duration     uint32
+	Title        string
+}
+
+// Identifier returns the primary video id rendered in `[video ... <id>]`.
+func (v ForwardedVideo) Identifier() string {
+	return firstNonBlank(v.FullMD5, v.ThumbFullMD5, v.DataID)
+}
+
+// Display renders `[video MmSSs <fullmd5> cover:<thumbfullmd5>]` (plus optional
+// title), omitting absent fields and falling back to `[video]` / `[video] <title>`
+// when no structured video fields are present.
+func (v ForwardedVideo) Display() string {
+	if v.FullMD5 == "" && v.ThumbFullMD5 == "" && v.Duration == 0 && (v.Title != "" || v.DataID == "") {
+		return fallbackTagWithTitle("video", v.Title)
+	}
+	out := "[video"
+	if v.Duration > 0 {
+		mins := strconv.FormatUint(uint64(v.Duration/60), 10)
+		secs := strconv.FormatUint(uint64(v.Duration%60), 10)
+		if len(secs) == 1 {
+			secs = "0" + secs
+		}
+		out += " " + mins + "m" + secs + "s"
+	}
+	switch {
+	case v.FullMD5 != "":
+		out += " " + v.FullMD5
+		if v.ThumbFullMD5 != "" && v.ThumbFullMD5 != v.FullMD5 {
+			out += " cover:" + v.ThumbFullMD5
+		}
+	case v.ThumbFullMD5 != "":
+		out += " cover:" + v.ThumbFullMD5
+	case v.DataID != "":
+		out += " " + v.DataID
+	}
+	out += "]"
+	if v.Title != "" {
+		out += " " + v.Title
+	}
+	return out
+}
+
+func parseForwardedVideoItem(slot, itemXML string, datatype int64) ForwardedVideo {
+	title, ok := ExtractXMLTag(itemXML, "datatitle")
+	if !ok {
+		title, ok = ExtractXMLTag(itemXML, "title")
+	}
+	if !ok {
+		if desc, hasDesc := ExtractXMLTag(itemXML, "datadesc"); hasDesc && !strings.Contains(desc, "<recordinfo") {
+			title = desc
+		}
+	}
+	fullMD5, ok := ExtractXMLTag(itemXML, "fullmd5")
+	if !ok {
+		fullMD5, _ = ExtractXMLTag(itemXML, "md5")
+	}
+	thumbMD5, _ := ExtractXMLTag(itemXML, "thumbfullmd5")
+	dataID, _ := ExtractXMLAttr(itemXML, "dataid")
+	dataFmt, _ := ExtractXMLTag(itemXML, "datafmt")
+	return ForwardedVideo{
+		DataType:     datatype,
+		Slot:         slot,
+		FullMD5:      strings.ToLower(trimSpace(StripCDATA(fullMD5))),
+		ThumbFullMD5: strings.ToLower(trimSpace(StripCDATA(thumbMD5))),
+		DataID:       trimSpace(dataID),
+		DataSize:     tagUint64(itemXML, "datasize"),
+		ThumbSize:    tagUint64(itemXML, "thumbsize"),
+		DataFmt:      strings.ToLower(strings.TrimLeft(trimSpace(StripCDATA(dataFmt)), ".")),
+		Duration:     uint32(tagUint64(itemXML, "duration")),
+		Title:        trimSpace(StripCDATA(title)),
+	}
+}
+
+// ExtractForwardedVideos returns every embedded video item (`datatype` 4 or 15)
+// in a forwarded chat-history message, in datalist order, with its zero-based
+// slot path.
+func ExtractForwardedVideos(localType int64, rawBody string) []ForwardedVideo {
+	record, ok := forwardedRecordXML(localType, rawBody)
+	if !ok {
+		return nil
+	}
+	var out []ForwardedVideo
+	walkForwardedItems(record, "", 0, func(slot, itemXML string, datatype int64) {
+		if datatype != 4 && datatype != 15 {
+			return
+		}
+		out = append(out, parseForwardedVideoItem(slot, itemXML, datatype))
+	})
+	return out
 }
 
 // ExtractForwardedImages returns every embedded image item in a forwarded
@@ -1102,8 +1208,8 @@ func walkForwardedItems(record, prefix string, depth int, visit func(slot, itemX
 			}
 			continue
 		}
-		if desc, ok := ExtractXMLTag(itemXML, "datadesc"); ok {
-			if depth < maxChatHistoryDepth && strings.Contains(desc, "<recordinfo") {
+		if desc, ok := ExtractXMLTag(itemXML, "datadesc"); ok && strings.Contains(desc, "<recordinfo") {
+			if depth < maxChatHistoryDepth {
 				walkForwardedItems(desc, slot, depth+1, visit)
 			}
 			continue

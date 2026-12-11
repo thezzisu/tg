@@ -714,3 +714,102 @@ func TestCacheForwardedRecImages(t *testing.T) {
 		t.Fatalf("size-matched forwarded image: variant=%q len=%d", fallbackImg.Variant, len(fallbackImg.Data))
 	}
 }
+
+func TestForwardedVideoAndCoverLookupAndVerification(t *testing.T) {
+	home := t.TempDir()
+	const (
+		accountID = "wxid_owner"
+		chatUser  = "wxid_peer"
+		code      = uint64(1020215821)
+		recDir    = "rec_vid_01"
+	)
+	base := filepath.Join(paths.DocumentsAccountFilesDir(home), accountID+"_abcd")
+	kvDir := paths.KVCommCandidateDirsForAccount(home, base)[0]
+	if err := os.MkdirAll(kvDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSample(t, kvDir, "key_1020215821_1_1_1_1_1_input.statistic", nil)
+
+	keys := KeysFor(code, accountID)
+	mp4Data := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, bytes.Repeat([]byte{0x42}, 500)...)
+	mp4MD5 := md5BytesHex(mp4Data)
+	coverPlain := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x24}, 600)...)
+	coverMD5 := md5BytesHex(coverPlain)
+	coverV2 := v2File(keys, coverPlain[:256], coverPlain[256:536], coverPlain[536:])
+
+	badMP4 := append([]byte(nil), mp4Data...)
+	badMP4[len(badMP4)-1] ^= 0xff
+	const badMP4WantMD5 = "ffffffffffffffffffffffffffffffff"
+	const badCoverWantMD5 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+
+	chatAttach := filepath.Join(base, "msg", "attach", md5Hex(chatUser), "2026-04", "Rec", recDir)
+	if err := os.MkdirAll(filepath.Join(chatAttach, "V"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(chatAttach, "Img"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSample(t, filepath.Join(chatAttach, "V"), "0.mp4", mp4Data)
+	writeSample(t, filepath.Join(chatAttach, "Img"), "0_t", coverV2)
+	writeSample(t, filepath.Join(chatAttach, "V"), "1.mp4", badMP4)
+	writeSample(t, filepath.Join(chatAttach, "Img"), "1_t", coverV2)
+
+	// ParseMediaID accepts bare ids, cover:<id>, and [video ...] tags.
+	for raw, want := range map[string]string{
+		mp4MD5:              mp4MD5,
+		"cover:" + coverMD5: coverMD5,
+		"[video 0m12s " + mp4MD5 + " cover:" + coverMD5 + "]": mp4MD5,
+		"[video 0m12s cover:" + coverMD5 + "]":                coverMD5,
+	} {
+		got, err := ParseMediaID(raw)
+		if err != nil || got != want {
+			t.Fatalf("ParseMediaID(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+
+	e := env.Env{Home: home, TempDir: t.TempDir()}
+	cache := NewCacheAtBase(e, base, chatUser, "")
+	cache.SetForwardedLoader(func() (map[string][]ForwardedRef, error) {
+		return map[string][]ForwardedRef{
+			mp4MD5: {{
+				Kind: ForwardedVideoKind, RecordDir: recDir, Month: "2026-04",
+				Slot: "0", DataFmt: "mp4", DataSize: uint64(len(mp4Data)), FullMD5: mp4MD5,
+			}},
+			coverMD5: {{
+				Kind: ForwardedVideoCoverKind, RecordDir: recDir, Month: "2026-04",
+				Slot: "0", ThumbSize: uint64(len(coverPlain)), ThumbMD5: coverMD5,
+			}},
+			badMP4WantMD5: {{
+				Kind: ForwardedVideoKind, RecordDir: recDir, Month: "2026-04",
+				Slot: "1", DataFmt: "mp4", DataSize: uint64(len(badMP4)), FullMD5: badMP4WantMD5,
+			}},
+			badCoverWantMD5: {{
+				Kind: ForwardedVideoCoverKind, RecordDir: recDir, Month: "2026-04",
+				Slot: "1", ThumbSize: uint64(len(coverPlain)), ThumbMD5: badCoverWantMD5,
+			}},
+		}, nil
+	})
+
+	vid, err := cache.Load(mp4MD5, Original)
+	if err != nil {
+		t.Fatalf("Load forwarded video MP4: %v", err)
+	}
+	if vid.Variant != "video" || vid.Ext != "mp4" || !bytes.Equal(vid.Data, mp4Data) {
+		t.Fatalf("forwarded video: variant=%q ext=%q len=%d", vid.Variant, vid.Ext, len(vid.Data))
+	}
+
+	cov, err := cache.Load(coverMD5, Original)
+	if err != nil {
+		t.Fatalf("Load forwarded video cover: %v", err)
+	}
+	if cov.Variant != "video cover" || cov.Ext != "jpg" || !bytes.Equal(cov.Data, coverPlain) {
+		t.Fatalf("forwarded video cover: variant=%q ext=%q len=%d", cov.Variant, cov.Ext, len(cov.Data))
+	}
+
+	if _, err := cache.Load(badMP4WantMD5, Original); !errors.Is(err, ErrVerificationMismatch) {
+		t.Fatalf("Load tampered MP4 err = %v, want ErrVerificationMismatch", err)
+	}
+	if _, err := cache.Load(badCoverWantMD5, Original); !errors.Is(err, ErrVerificationMismatch) {
+		t.Fatalf("Load tampered cover err = %v, want ErrVerificationMismatch", err)
+	}
+}
