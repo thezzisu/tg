@@ -19,8 +19,6 @@ type ReadOptions struct {
 	Limited bool
 	// Offset skips messages counted from the end Order picks.
 	Offset int
-	// Search is a raw substring of the stored body ("" for none).
-	Search string
 	// Since is inclusive, Until exclusive.
 	Since, Until msgdb.Bound
 	Order        msgdb.Order
@@ -81,9 +79,6 @@ func ReadMessages(st *store.Store, o ReadOptions) (MessagePage, error) {
 	so := msgdb.SessionOptions{
 		ScanOptions:  msgdb.ScanOptions{Since: o.Since, Until: o.Until, Order: o.Order},
 		HistoryStart: true,
-	}
-	if o.Search != "" {
-		so.BodyLike = []string{o.Search}
 	}
 	if o.Limited {
 		// Shards are merged before the page is cut, so each returns the

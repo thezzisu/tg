@@ -14,7 +14,7 @@ type queryFlags struct {
 	session, sender, since, until, fields string
 	contains, not, rawContains, has       []string
 	limit, offset, maxCellChars           uint
-	order, match, format                  string
+	order, match                          string
 	anonymous, official, jsonMode         bool
 	// allRows is --all-time without --limit: every match is printed.
 	allRows bool
@@ -34,7 +34,7 @@ func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
 		return fmt.Errorf("invalid --fields: %w", err)
 	}
 	out := query.Output{Fields: fields, MaxCellChars: int(f.maxCellChars), Loc: e.Loc}
-	if f.format == "json" || f.jsonMode {
+	if f.jsonMode {
 		out.Format = query.JSONLines
 	}
 	if err := out.Validate(); err != nil {

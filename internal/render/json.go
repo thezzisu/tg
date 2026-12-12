@@ -90,18 +90,6 @@ func MessagesJSON(w io.Writer, page history.MessagePage, loc *time.Location) err
 	return WriteJSON(w, data)
 }
 
-// SearchJSON renders `tg search --json`.
-func SearchJSON(w io.Writer, query string, res history.SearchResults, loc *time.Location) error {
-	items := make([]map[string]any, len(res.Hits))
-	for i, h := range res.Hits {
-		items[i] = map[string]any{
-			"rank": i + 1, "session": h.Session, "session_display": h.SessionDisplay,
-			"time": jsonTime(h.CreateTime, loc), "local_type": h.LocalType, "content": h.Content,
-		}
-	}
-	return WriteJSON(w, map[string]any{"query": query, "count": len(items), "has_more": res.HasMore, "hits": items})
-}
-
 // MembersJSON renders `tg members --json`.
 func MembersJSON(w io.Writer, r history.MemberReport, loc *time.Location) error {
 	items := make([]map[string]any, len(r.Members))
@@ -151,7 +139,7 @@ func DoctorJSON(w io.Writer, r DoctorReport) error {
 		case StatusOK:
 			status, pass = "pass", pass+1
 		case StatusMissing:
-			if c.Label == "keys" || c.Label == "source db dir" || c.Label == "session db" || c.Label == "message FTS" {
+			if c.Label == "keys" || c.Label == "source db dir" || c.Label == "session db" {
 				status, fail = "fail", fail+1
 			} else {
 				status, warn = "warn", warn+1

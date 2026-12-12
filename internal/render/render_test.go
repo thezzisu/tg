@@ -21,15 +21,3 @@ func TestTerm(t *testing.T) {
 		}
 	}
 }
-
-func TestTruncatePreview(t *testing.T) {
-	if got := TruncatePreview("\u63d0\u53d6\u4e00\u4e0b", 2); got != "\u63d0\u53d6..." {
-		t.Errorf("got %q", got)
-	}
-	if got := TruncatePreview("\u63d0\u53d6", 2); got != "\u63d0\u53d6" {
-		t.Errorf("got %q", got)
-	}
-	if got := TruncatePreview("", 0); got != "" {
-		t.Errorf("got %q", got)
-	}
-}

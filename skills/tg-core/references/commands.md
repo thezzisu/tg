@@ -6,13 +6,13 @@ Every `tg` command accepts these flags:
 
 | Flag | Env Var | Description |
 | --- | --- | --- |
-| `--json` | `TG_JSON=1` | Emit structured JSON on stdout (for `query`, emits NDJSON rows like `--format json`) |
+| `--json` | `TG_JSON=1` | Emit structured JSON on stdout (for `query`, emits NDJSON rows) |
 | `-h`, `--help` | | Print command help |
 | `-V`, `--version` | | Print `tg <version>` (root command) |
 
 ## Source Options
 
-All data-reading commands (`sessions`, `unread`, `members`, `doctor`, `messages`, `search`, `query`, `media`, `export`) share:
+All data-reading commands (`sessions`, `unread`, `members`, `doctor`, `messages`, `query`, `media`, `export`) share:
 
 | Flag | Description |
 | --- | --- |
@@ -30,45 +30,35 @@ List all conversations or only conversations with unread messages, ordered by mo
 
 ### `tg messages SESSION`
 
-Read messages from one chat or official account.
+Read chronological messages from one chat or official account.
 
-- `--limit <n>`: row limit (defaults to `50` unless `--since` or `--all-time` is set).
+- `--limit <n>`: row limit (`> 0`; defaults to `50` unless `--since` or `--all-time` is set).
 - `--offset <n>`: skip `<n>` messages from the newest end (or oldest end with `--head`).
-- `--since <time>`: inclusive start bound.
+- `--since <time>` / `--until <time>`: `[since, until)` time window (`--until` is exclusive).
 - `--all-time`: read the full local history (conflicts with `--since`).
 - `--head`: chronological oldest-first window instead of the default latest window.
-- `--search <text>`: substring filter within this chat.
 - `--sender <who>`: `me` (`Me`), stable account id, or exact displayed sender name.
 - `--time-bucket <bucket>`: `1m` (`1min`), `1h`, `1d`, `1mo`, `1y`, `full`, or `none`.
 - `--anonymous`: show public names instead of personal contact remarks.
 
-### `tg search QUERY`
-
-Fast global search via the client's upstream FTS5 database.
-
-- `--limit <n>`: maximum hits (default `20`, must be `> 0`).
-- `--since <time>`: inclusive start bound.
-- `--anonymous`: show public names instead of personal contact remarks.
-
 ### `tg query`
 
-Exhaustive structured scan across message shards. Requires at least one of `--session`, `--contains`, `--raw-contains`, `--has`, `--sender`, or `--since`.
+Search and filter across message shards. Requires at least one of `--session`, `--contains`, `--raw-contains`, `--has`, `--sender`, or `--since`.
 
 - `--session <chat>`: restrict to one chat or official account.
 - `--official`: include official-account shards (`biz_message_N.db`) when `--session` is omitted.
-- `--contains <text>`: repeatable decoded-body keyword filter.
-- `--not <text>`: repeatable excluded keyword filter.
+- `--contains <text>`: repeatable case-insensitive decoded-body keyword filter.
+- `--not <text>`: repeatable case-insensitive excluded keyword filter.
 - `--match-mode <all|any>`: how multiple `--contains` values combine (default `all`).
 - `--raw-contains <text>`: repeatable substring filter on decompressed raw body (`raw_body`).
 - `--has <type>`: repeatable media filter (`voice`, `image`, `sticker`, `file`, `video`).
 - `--sender <who>`: `me` (`Me`), account id, or exact displayed name.
 - `--since <time>` / `--until <time>`: `[since, until)` time window (`--until` is exclusive).
-- `--limit <n>` / `--offset <n>`: row pagination (default limit `100`).
+- `--limit <n>` / `--offset <n>`: row pagination (default limit `100`, must be `> 0`).
 - `--all-time`: stream every matching row unless `--limit` is also explicitly passed.
 - `--order <newest|oldest>`: sort direction (default `newest`).
-- `--fields <list>`: comma-separated columns from `time,session,sender,sender_id,type,body,raw_body,timestamp`.
-- `--format <table|json>`: table or NDJSON lines (`--json` also selects NDJSON).
-- `--max-cell-chars <n>`: cell truncation in `table` mode (default `500`).
+- `--fields <list>`: comma-separated columns from `time,session,session_id,sender,sender_id,type,body,raw_body,timestamp`.
+- `--max-cell-chars <n>`: cell truncation in table mode (default `500`; `--json` emits untruncated NDJSON).
 - `--anonymous`: show public names instead of personal contact remarks.
 
 ### `tg members SESSION`
@@ -95,7 +85,6 @@ Write a complete chat archive (`chat.txt`, `chat.csv`, `chat.json`, and `media/`
 
 Derive or capture database encryption keys into `state.db`. Always run as your normal user (never prefix `tg` with `sudo`).
 
-- `--method <auto|login|lldb-login>`: alternative to positional method.
 - `--timeout <secs>`: capture timeout (`30` for `auto`, `180` for `login`).
 - `--db-dir <dir>`: source `db_storage` override.
 - `--state-db <file>`: destination `state.db` path.
@@ -103,7 +92,7 @@ Derive or capture database encryption keys into `state.db`. Always run as your n
 
 ### `tg doctor [SESSION]`
 
-Run non-stopping health checks across the desktop client process, built-in media/voice decoders, `state.db` key store, source databases, WAL files, session DB, FTS DB, and optional chat resolution.
+Run non-stopping health checks across the desktop client process, built-in media/voice decoders, `state.db` key store, source databases, WAL files, session DB, and optional chat resolution.
 
 ### `tg skills`
 

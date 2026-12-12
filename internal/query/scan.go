@@ -50,8 +50,13 @@ func Stream(st *store.Store, o Options, emit func(Row) error) error {
 	if window == 0 || o.needsPostFilter() {
 		mode = ReadWhole
 	}
-	s := &scan{st: st, o: o, ctx: ctx, mode: mode, window: window, jobs: par.Jobs(o.Jobs, par.QueryScanAutoCap),
-		pools: make([]connPool, len(shards))}
+	s := &scan{
+		st: st, o: o, ctx: ctx, mode: mode, window: window,
+		jobs:          par.Jobs(o.Jobs, par.QueryScanAutoCap),
+		containsLower: lowerTerms(o.Contains),
+		notLower:      lowerTerms(o.Not),
+		pools:         make([]connPool, len(shards)),
+	}
 	defer func() {
 		for i := range s.pools {
 			s.pools[i].close()
@@ -342,8 +347,10 @@ type scan struct {
 	window int
 	jobs   int
 	// plans and pools are per shard; pools outlive run for emit's reads.
-	plans []shardPlan
-	pools []connPool
+	plans         []shardPlan
+	pools         []connPool
+	containsLower []string
+	notLower      []string
 }
 
 // candidate is a match's ordering key and where to read it back.
@@ -790,7 +797,7 @@ func (s *scan) readPart(conn *sqlcipher.Conn, plan *shardPlan, tp *tablePlan, pa
 	if len(pendingBody) > 0 {
 		msgdb.HydrateResourcePacked(s.st, tp.chat.Session.Username, pendingBody)
 		for _, r := range pendingBody {
-			if o.bodyMatches(tp.decodeRow(r).Body) {
+			if matchFoldedBody(tp.decodeRow(r).Body, s.containsLower, s.notLower, o.Match) {
 				rows = append(rows, candidate{plan: tp, createTime: r.CreateTime, key: r.Key})
 			}
 		}

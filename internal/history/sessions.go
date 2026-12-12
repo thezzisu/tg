@@ -1,6 +1,6 @@
 // Package history answers the read commands: session lists, a session's
-// messages, full-text search, group members and member friends, and the
-// chat probe doctor uses. It returns typed results and never formats text.
+// messages, group members and member friends, and the chat probe doctor uses.
+// It returns typed results and never formats text.
 package history
 
 import (

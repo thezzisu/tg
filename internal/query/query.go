@@ -67,9 +67,9 @@ type Options struct {
 	// Official also scans official-account shards when no Session is
 	// given; a selected session is read wherever its table lives.
 	Official bool
-	// Contains and Not match the decoded body (substring); RawContains the
-	// raw (decompressed) body like SQL LIKE. Match combines Contains and
-	// RawContains.
+	// Contains and Not match the decoded body (case-insensitive substring);
+	// RawContains matches the raw (decompressed) body like SQL LIKE. Match
+	// combines Contains and RawContains.
 	Contains, Not, RawContains []string
 	// Has keeps messages carrying any of these media types.
 	Has []Media
@@ -177,20 +177,41 @@ func (o Options) needsPostFilter() bool {
 	return o.filtersBody() || len(o.Has) > 0
 }
 
-// bodyMatches applies --contains and --not to a decoded body.
-func (o Options) bodyMatches(body string) bool {
-	if len(o.Contains) > 0 {
-		in := func(t string) bool { return strings.Contains(body, t) }
-		out := func(t string) bool { return !strings.Contains(body, t) }
-		if o.Match == MatchAll && slices.ContainsFunc(o.Contains, out) ||
-			o.Match == MatchAny && !slices.ContainsFunc(o.Contains, in) {
+// lowerTerms lowercases each term once before scanning.
+func lowerTerms(terms []string) []string {
+	if len(terms) == 0 {
+		return nil
+	}
+	out := make([]string, len(terms))
+	for i, t := range terms {
+		out[i] = strings.ToLower(t)
+	}
+	return out
+}
+
+// matchFoldedBody applies pre-lowercased --contains and --not terms to body.
+func matchFoldedBody(body string, containsLower, notLower []string, mode MatchMode) bool {
+	if len(containsLower) == 0 && len(notLower) == 0 {
+		return true
+	}
+	lower := strings.ToLower(body)
+	if len(containsLower) > 0 {
+		in := func(t string) bool { return strings.Contains(lower, t) }
+		out := func(t string) bool { return !strings.Contains(lower, t) }
+		if mode == MatchAll && slices.ContainsFunc(containsLower, out) ||
+			mode == MatchAny && !slices.ContainsFunc(containsLower, in) {
 			return false
 		}
 	}
-	for _, t := range o.Not {
-		if strings.Contains(body, t) {
+	for _, t := range notLower {
+		if strings.Contains(lower, t) {
 			return false
 		}
 	}
 	return true
+}
+
+// bodyMatches applies --contains and --not case-insensitively to a decoded body.
+func (o Options) bodyMatches(body string) bool {
+	return matchFoldedBody(body, lowerTerms(o.Contains), lowerTerms(o.Not), o.Match)
 }

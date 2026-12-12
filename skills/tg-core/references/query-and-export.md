@@ -1,14 +1,14 @@
 # Structured Query, Media, and Export
 
-## Choosing Between `messages`, `search`, and `query`
+## Choosing Between `messages` and `query`
 
 | Goal | Best Command | Why |
 | --- | --- | --- |
-| Read chronological conversation in one chat | `tg messages <chat>` | Groups messages by time bucket, shows local history start note |
-| Quick global keyword lookup | `tg search "<term>"` | Uses upstream FTS5 index; fastest, skips official accounts and some card metadata |
-| Exhaustive keyword / multi-keyword / exclusion lookup | `tg query --contains ...` | Scans indexed shard rows and matches decoded text across every message type |
+| Read chronological conversation in one chat | `tg messages <chat>` | Groups messages by time bucket, supports `--since` / `--until` date slices and `--limit` / `--offset` / `--head`, shows local history start note |
+| Keyword / multi-keyword / exclusion search (one or all chats) | `tg query --contains ...` | Case-insensitive substring match over decoded text across every message type, with `--offset` / `--all-time` pagination |
+| Verify context around a `query` hit or nested forward | `tg messages <session_id> --since ... --until ...` | Pull `session_id` and `time` from `tg query --fields time,session_id,sender,body`, then read the surrounding chat window |
 | Filter by sender across one or all chats | `tg query --sender ...` (or `messages --sender`) | Resolves `me` (`Me`), stable `sender_id`, or exact display name |
-| Filter by attachment type (`voice`, `image`, `sticker`, `file`, `video`) | `tg query --has <type>` | Matches decoded structured media classifications |
+| Filter by attachment type (`voice`, `image`, `sticker`, `file`, `video`) | `tg query --has <type>` | Matches decoded structured media classifications (including forwarded records) |
 | Search payment receipts or subscription articles | `tg query --official ...` | Includes `biz_message_N.db` official-account shards |
 
 ## Advanced `tg query` Patterns

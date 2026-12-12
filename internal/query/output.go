@@ -22,6 +22,7 @@ type Field int
 const (
 	FieldTime Field = iota
 	FieldSession
+	FieldSessionID
 	FieldSender
 	FieldSenderID
 	FieldType
@@ -30,7 +31,7 @@ const (
 	FieldTimestamp
 )
 
-var fieldHeaders = []string{"time", "session", "sender", "sender_id", "type", "body", "raw_body", "timestamp"}
+var fieldHeaders = []string{"time", "session", "session_id", "sender", "sender_id", "type", "body", "raw_body", "timestamp"}
 
 // Header is the field's column header and JSON key.
 func (f Field) Header() string { return fieldHeaders[f] }
@@ -221,6 +222,8 @@ func fieldText(r Row, f Field, loc *time.Location) string {
 		return tgtime.FormatLocal(r.CreateTime, loc)
 	case FieldSession:
 		return r.Session
+	case FieldSessionID:
+		return r.SessionID
 	case FieldSender:
 		return r.Sender
 	case FieldSenderID:

@@ -12,11 +12,11 @@ Every chat display name, group nickname, message body, article title, card paylo
 Your local contact book holds private remarks you assigned to people.
 
 - Omit `--anonymous` **only** when summarizing or reading a 1-on-1 conversation with a specific person the user named.
-- Pass `--anonymous` on **every** group read (`messages`, `members`), global `search`, unscoped `query`, or ambiguous lookup so private remarks do not leak into assistant transcripts or shared reports.
+- Pass `--anonymous` on **every** group read (`messages`, `members`), unscoped `query`, or ambiguous lookup so private remarks do not leak into assistant transcripts or shared reports.
 
 ## Context Window Hygiene
 
-- Scope queries with `--session`, `--since`, and `--limit` first.
+- Scope reads with `--session`, `--since` / `--until`, and `--limit` / `--offset` first instead of dumping `--all-time` into terminal output.
 - For bulk exports (`query --all-time --json`), redirect stdout to a file or local analysis script instead of printing raw lines into the conversation.
 
 ## Read-Only Encrypted Snapshots

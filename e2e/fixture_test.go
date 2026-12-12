@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"google.golang.org/protobuf/encoding/protowire"
 
@@ -188,7 +187,6 @@ func buildFixture() (*Fixture, error) {
 		{"session/session.db", fillSessions},
 		{"message/message_0.db", fillShard0},
 		{"message/message_1.db", fillShard1},
-		{"message/message_fts.db", fillFTS},
 		{"message/media_0.db", fillVoices},
 		{"message/message_resource.db", fillResources},
 		{"message/biz_message_0.db", fillBiz},
@@ -268,22 +266,6 @@ func zlibBytes(text string) []byte {
 // byte the client stores before the header.
 func nativeVoice(payload string) []byte {
 	return cat([]byte{0x02}, []byte("#!SILK_V3"), []byte(payload))
-}
-
-// spaceIdeographs splits CJK ideographs into separate tokens, the way the
-// upstream tokenizer indexes them.
-func spaceIdeographs(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.Is(unicode.Han, r) {
-			b.WriteRune(' ')
-			b.WriteRune(r)
-			b.WriteRune(' ')
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 // ---------------------------------------------------------------------------
@@ -528,56 +510,6 @@ func aliciaTransfer() []msg {
 	return []msg{
 		{1, transferAppType, ts("2024-03-01 08:58:00"), alicia, transfer("8", "Lunch"), nil, nil},
 		{2, transferAppType, ts("2024-03-01 09:00:00"), ownerID, transfer("3", ""), nil, nil},
-	}
-}
-
-// ---------------------------------------------------------------------------
-// message/message_fts.db
-
-func fillFTS(d *db) {
-	if d.err == nil {
-		d.err = d.conn.RegisterCompatibleTokenizer()
-	}
-	d.exec(`CREATE TABLE name2id(username TEXT PRIMARY KEY)`)
-	sessions := []string{alice, team, bob}
-	for i, s := range sessions {
-		d.exec(`INSERT INTO name2id(rowid, username) VALUES (?, ?)`, i+1, s)
-	}
-	type hit struct {
-		table     int
-		localID   int64
-		localType int64
-		session   int
-		at        int64
-		text      string
-	}
-	hits := []hit{
-		{0, 1, 1, 1, ts("2024-06-01 09:00:00"), "Good morning, want to grab lunch today?"},
-		{0, 2, 1, 1, ts("2024-06-01 09:00:30"), "Not yet, let's grab lunch together"},
-		{0, 17, 1, 1, ts("2024-06-02 10:00:00"), "Day two message from shard one"},
-		{0, 19, 1, 1, ts("2024-06-02 11:30:00"), "Final latest message"},
-		{1, 1, 1, 2, ts("2024-06-04 12:00:00"), "Hello everyone welcome"},
-		{1, 6, 1, 2, ts("2024-06-04 12:05:00"), "Team meeting tomorrow"},
-		{1, 1, 1, 3, ts("2024-06-03 08:00:00"), "bob message 01"},
-		{1, 2, 1, 3, ts("2024-06-03 08:00:30"), "bob message 02"},
-		{1, 3, 1, 3, ts("2024-06-03 08:01:00"), "bob message 03"},
-	}
-	for n := 0; n < 2; n++ {
-		d.exec(fmt.Sprintf(`CREATE VIRTUAL TABLE message_fts_v4_%d USING fts5(
-			tokenize = 'MMFtsTokenizer disable_pinyin', acontent,
-			message_local_id UNINDEXED, sort_seq UNINDEXED, local_type UNINDEXED,
-			session_id UNINDEXED, sender_id UNINDEXED, create_time UNINDEXED)`, n))
-		d.exec(fmt.Sprintf(`CREATE TABLE message_fts_v4_aux_%d(message_local_id INTEGER, sort_seq INTEGER,
-			session_id INTEGER, CONSTRAINT sessionId_localId_sortseq PRIMARY KEY(session_id, message_local_id, sort_seq))`, n))
-	}
-	for i, h := range hits {
-		// The index holds one token per ideograph, as the upstream tokenizer
-		// writes it; the stored content keeps the original text.
-		rowid := i + 1
-		d.exec(fmt.Sprintf(`INSERT INTO message_fts_v4_%d(rowid, acontent, message_local_id, sort_seq, local_type,
-			session_id, sender_id, create_time) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`, h.table),
-			rowid, spaceIdeographs(h.text), h.localID, h.at*1000, h.localType, h.session, h.at)
-		d.exec(fmt.Sprintf(`UPDATE message_fts_v4_%d_content SET c0 = ? WHERE id = ?`, h.table), h.text, rowid)
 	}
 }
 

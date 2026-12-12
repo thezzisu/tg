@@ -114,32 +114,30 @@ func newRoot(e env.Env) (*cobra.Command, *bool) {
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return err })
 	root.AddCommand(
 		keysCmd(e, &jsonMode), sessionsCmd(e, &jsonMode, history.AllSessions), sessionsCmd(e, &jsonMode, history.UnreadSessions),
-		membersCmd(e, &jsonMode), doctorCmd(e, &jsonMode), messagesCmd(e, &jsonMode), searchCmd(e, &jsonMode),
+		membersCmd(e, &jsonMode), doctorCmd(e, &jsonMode), messagesCmd(e, &jsonMode),
 		queryCmd(e, &jsonMode), mediaCmd(e, &jsonMode), exportCmd(e, &jsonMode), skillsCmd(e, &jsonMode),
 		completionsCmd(root),
 	)
 	return root, &jsonMode
 }
 
+var keyMethods = []string{"auto", "login", "lldb-login"}
+
 func keysCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var timeout, jobs uint
 	var dbDir, stateDB string
-	method := newEnum("auto", "auto", "login", "lldb-login")
 	cmd := &cobra.Command{
 		Use:       "keys [method]",
 		Short:     "Refresh DB encryption keys from cached or captured account material",
-		Args:      cobra.MaximumNArgs(1),
-		ValidArgs: []string{"auto", "login", "lldb-login"},
+		Long:      "Refresh DB encryption keys from cached or captured account material\n\nMETHOD: Key extraction method [possible values: auto, login, lldb-login]",
+		Args:      optValueArgs("method", keyMethods...),
+		ValidArgs: keyMethods,
 		RunE: run(func(cmd *cobra.Command, args []string) error {
+			rawMethod := "auto"
 			if len(args) == 1 {
-				if cmd.Flags().Changed("method") {
-					return errors.New("specify the method once: either as an argument or with --method")
-				}
-				if err := method.Set(args[0]); err != nil {
-					return err
-				}
+				rawMethod = args[0]
 			}
-			m, err := capture.ParseMethod(method.value)
+			m, err := capture.ParseMethod(rawMethod)
 			if err != nil {
 				return err
 			}
@@ -163,13 +161,11 @@ func keysCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.UintVar(&timeout, "timeout", 30, "Timeout in seconds (defaults to 180 for login)")
-	f.Var(method, "method", "Key extraction method, or pass it as an argument [possible values: auto, login, lldb-login]")
 	f.UintVar(&jobs, "jobs", 0, "Number of parallel key-derivation jobs (0 = auto)")
 	f.StringVar(&dbDir, "db-dir", "", "Path to encrypted source databases (auto-detected if omitted)")
 	f.StringVar(&stateDB, "state-db", e.StateDBPath(), "Path to tg state database")
 	_ = cmd.MarkFlagDirname("db-dir")
 	_ = cmd.MarkFlagFilename("state-db")
-	_ = cmd.RegisterFlagCompletionFunc("method", cobra.FixedCompletions([]string{"auto", "login", "lldb-login"}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 
@@ -277,7 +273,7 @@ func doctorCmd(e env.Env, jsonMode *bool) *cobra.Command {
 
 func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	var limit, offset uint
-	var search, sender, since string
+	var sender, since, until string
 	var allTime, head, anonymous bool
 	bucket := newEnum("1m", tgtime.BucketValues...)
 	cmd := &cobra.Command{
@@ -293,21 +289,23 @@ func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	f := cmd.Flags()
 	f.UintVar(&limit, "limit", 0, "Number of messages to show (defaults to 50 unless --since or --all-time is used)")
 	f.UintVar(&offset, "offset", 0, "Skip this many messages, counted back from the newest (from the oldest with --head)")
-	f.StringVar(&search, "search", "", "Search within messages")
 	f.StringVar(&sender, "sender", "", "Only messages from this sender: me, an account id, or a name as shown")
 	f.StringVar(&since, "since", "", "Show messages after this time (ISO 8601 or relative: 5min, 1h, today)")
+	f.StringVar(&until, "until", "", "Show messages before this time (ISO 8601 or relative: 5min, 1h, today)")
 	f.BoolVar(&allTime, "all-time", false, "Show the full history instead of the default latest 50 messages")
 	f.BoolVar(&head, "head", false, "Show earliest messages instead of the default latest messages")
 	f.Var(bucket, "time-bucket", "Timestamp grouping for output: 1m/1min, 1h, 1d, 1mo, 1y, full, or none")
 	f.BoolVar(&anonymous, "anonymous", false, "Use group/member public names instead of your contact remarks")
 	_ = cmd.RegisterFlagCompletionFunc("time-bucket", cobra.FixedCompletions(tgtime.BucketValues, cobra.ShellCompDirectiveNoFileComp))
 	cmd.RunE = run(func(cmd *cobra.Command, args []string) error {
-		st, err := src.open()
+		if cmd.Flags().Changed("limit") && limit == 0 {
+			return errors.New("--limit must be greater than 0")
+		}
+		sinceTS, err := parseTime(e, "--since", since)
 		if err != nil {
 			return err
 		}
-		defer st.Close()
-		sinceTS, err := parseTime(e, "--since", since)
+		untilTS, err := parseTime(e, "--until", until)
 		if err != nil {
 			return err
 		}
@@ -315,14 +313,19 @@ func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("invalid --time-bucket: %w", err)
 		}
+		st, err := src.open()
+		if err != nil {
+			return err
+		}
+		defer st.Close()
 		n, limited := messagesLimit(limit, cmd.Flags().Changed("limit"), sinceTS.Set, allTime)
 		order := msgdb.Newest
 		if head {
 			order = msgdb.Oldest
 		}
 		page, err := history.ReadMessages(st, history.ReadOptions{
-			Session: args[0], Limit: n, Limited: limited, Offset: int(offset), Search: search,
-			Since: sinceTS, Order: order, Sender: sender, Bucket: b, Mode: nameMode(anonymous),
+			Session: args[0], Limit: n, Limited: limited, Offset: int(offset),
+			Since: sinceTS, Until: untilTS, Order: order, Sender: sender, Bucket: b, Mode: nameMode(anonymous),
 			Jobs: int(src.jobs), Loc: e.Loc,
 		})
 		if err != nil {
@@ -332,51 +335,9 @@ func messagesCmd(e env.Env, jsonMode *bool) *cobra.Command {
 			return render.MessagesJSON(os.Stdout, page, e.Loc)
 		}
 		return render.Messages(os.Stdout, page, render.MessagesView{
-			SessionQuery: args[0], Search: search, Sender: sender, Order: order, Offset: int(offset),
+			SessionQuery: args[0], Sender: sender, Order: order, Offset: int(offset),
 			Limited: limited, Since: sinceTS, Bucket: b, Loc: e.Loc,
 		})
-	})
-	return cmd
-}
-
-func searchCmd(e env.Env, jsonMode *bool) *cobra.Command {
-	var limit uint
-	var since string
-	var anonymous bool
-	cmd := &cobra.Command{
-		Use:   "search QUERY",
-		Short: "Search across all sessions",
-		Long:  "Search across all sessions\n\nQUERY: Search query",
-		Args:  cobra.ExactArgs(1),
-	}
-	src := addSource(cmd, e)
-	f := cmd.Flags()
-	f.UintVar(&limit, "limit", 20, "Number of results")
-	f.StringVar(&since, "since", "", "Show matches after this time (ISO 8601 or relative: 5min, 1h, today)")
-	f.BoolVar(&anonymous, "anonymous", false, "Use public names instead of your contact remarks in output")
-	cmd.RunE = run(func(_ *cobra.Command, args []string) error {
-		if limit == 0 {
-			return errors.New("--limit must be greater than 0")
-		}
-		st, err := src.open()
-		if err != nil {
-			return err
-		}
-		defer st.Close()
-		sinceTS, err := parseTime(e, "--since", since)
-		if err != nil {
-			return err
-		}
-		res, err := history.Search(st, history.SearchOptions{
-			Query: args[0], Limit: int(limit), Limited: true, Since: sinceTS, Mode: nameMode(anonymous), Jobs: int(src.jobs),
-		})
-		if err != nil {
-			return err
-		}
-		if *jsonMode {
-			return render.SearchJSON(os.Stdout, args[0], res, e.Loc)
-		}
-		return render.Search(os.Stdout, args[0], res, e.Loc)
 	})
 	return cmd
 }
@@ -389,18 +350,17 @@ func queryCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	has := &enumListValue{allowed: []string{"voice", "image", "sticker", "file", "video"}}
 	order := newEnum("newest", "newest", "oldest")
 	match := newEnum("all", "all", "any")
-	format := newEnum("table", "table", "json")
 	cmd := &cobra.Command{
 		Use:   "query",
-		Short: "Search message tables with fixed, parameterized query templates",
+		Short: "Search and filter messages across one or all sessions",
 		Args:  cobra.NoArgs,
 	}
 	src := addSource(cmd, e)
 	f := cmd.Flags()
 	f.StringVar(&session, "session", "", "Optional session username (wxid_xxx) or display name to search within")
 	f.BoolVar(&official, "official", false, "Also search official-account messages (articles and service notices such as payment receipts) when no --session is given")
-	f.StringArrayVar(&contains, "contains", nil, "Keyword that must appear in message text; repeat for multiple keywords")
-	f.StringArrayVar(&notContains, "not", nil, "Keyword that must not appear in message text; repeat for multiple keywords")
+	f.StringArrayVar(&contains, "contains", nil, "Case-insensitive keyword that must appear in decoded message text; repeat for multiple keywords")
+	f.StringArrayVar(&notContains, "not", nil, "Case-insensitive keyword that must not appear in decoded message text; repeat for multiple keywords")
 	f.StringArrayVar(&rawContains, "raw-contains", nil, "Keyword that must appear in the raw database message body; repeat for multiple keywords")
 	f.Var(has, "has", "Require a structured media type: voice, image, sticker, file, or video")
 	f.StringVar(&sender, "sender", "", "Only messages from this sender: me, an account id, or a name as shown")
@@ -411,19 +371,17 @@ func queryCmd(e env.Env, jsonMode *bool) *cobra.Command {
 	f.UintVar(&offset, "offset", 0, "Offset for pagination after global sorting")
 	f.Var(order, "order", "Sort order: newest or oldest")
 	f.Var(match, "match-mode", "Keyword matching mode when --contains is repeated: all or any")
-	f.StringVar(&fields, "fields", "time,session,sender,body", "Output fields: time,session,sender,sender_id,type,body,raw_body,timestamp")
-	f.Var(format, "format", "Output format: table or json")
+	f.StringVar(&fields, "fields", "time,session,sender,body", "Output fields: time,session,session_id,sender,sender_id,type,body,raw_body,timestamp")
 	f.UintVar(&maxCell, "max-cell-chars", 500, "Maximum displayed characters per text cell")
 	f.BoolVar(&anonymous, "anonymous", false, "Use public names instead of your contact remarks in output")
 	_ = cmd.RegisterFlagCompletionFunc("has", cobra.FixedCompletions(has.allowed, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("order", cobra.FixedCompletions(order.allowed, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("match-mode", cobra.FixedCompletions(match.allowed, cobra.ShellCompDirectiveNoFileComp))
-	_ = cmd.RegisterFlagCompletionFunc("format", cobra.FixedCompletions(format.allowed, cobra.ShellCompDirectiveNoFileComp))
 	cmd.RunE = run(func(cmd *cobra.Command, _ []string) error {
 		return runQuery(e, src, queryFlags{
 			session: session, sender: sender, since: since, until: until, fields: fields,
 			contains: contains, not: notContains, rawContains: rawContains, has: has.values,
-			limit: limit, offset: offset, order: order.value, match: match.value, format: format.value,
+			limit: limit, offset: offset, order: order.value, match: match.value,
 			maxCellChars: maxCell, anonymous: anonymous, official: official, jsonMode: *jsonMode,
 			allRows: allTime && !cmd.Flags().Changed("limit"),
 		})

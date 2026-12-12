@@ -10,11 +10,11 @@ import (
 )
 
 func TestParseFields(t *testing.T) {
-	got, err := ParseFields(" Time, ,local_type,text,RAW,create_time,sender_id,body")
+	got, err := ParseFields(" Time, ,SESSION_ID,local_type,text,RAW,create_time,sender_id,body")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Field{FieldTime, FieldType, FieldBody, FieldRawBody, FieldTimestamp, FieldSenderID, FieldBody}
+	want := []Field{FieldTime, FieldSessionID, FieldType, FieldBody, FieldRawBody, FieldTimestamp, FieldSenderID, FieldBody}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -57,7 +57,7 @@ func TestValidate(t *testing.T) {
 }
 
 func TestBodyMatches(t *testing.T) {
-	all := Options{Contains: []string{"a", "b"}, Not: []string{"x"}}
+	all := Options{Contains: []string{"a", "B"}, Not: []string{"x"}}
 	anyMode := all
 	anyMode.Match = MatchAny
 	for _, c := range []struct {
@@ -65,8 +65,8 @@ func TestBodyMatches(t *testing.T) {
 		body string
 		want bool
 	}{
-		{all, "ab", true}, {all, "a", false}, {all, "abx", false},
-		{anyMode, "a", true}, {anyMode, "c", false}, {anyMode, "bx", false},
+		{all, "ab", true}, {all, "AB", true}, {all, "a", false}, {all, "abx", false}, {all, "abX", false},
+		{anyMode, "a", true}, {anyMode, "b", true}, {anyMode, "c", false}, {anyMode, "bx", false},
 	} {
 		if got := c.o.bodyMatches(c.body); got != c.want {
 			t.Errorf("match=%v %q: got %v", c.o.Match, c.body, got)

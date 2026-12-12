@@ -101,8 +101,6 @@ func TestMessages(t *testing.T) {
 		// A --since before the first stored message adds the history note.
 		{name: "messages_since_before_history", args: []string{"messages", "Ally", "--since", "100y", "--limit", "2"}},
 		{name: "messages_since_after_history", args: []string{"messages", "wxid_alice", "--since", "1h"}},
-		{name: "messages_search", args: []string{"messages", "wxid_alice", "--search", "lunch"}},
-		{name: "messages_search_like_escape", args: []string{"messages", "wxid_alice", "--search", "100%_"}},
 		{name: "messages_group", args: []string{"messages", "team@chatroom"}},
 		{name: "messages_group_anonymous", args: []string{"messages", "team@chatroom", "--anonymous"}},
 		{name: "messages_sender_me", args: []string{"messages", "team@chatroom", "--sender", "me"}},
@@ -128,30 +126,30 @@ func TestMessages(t *testing.T) {
 	})
 }
 
-func TestMessagesArgumentErrors(t *testing.T) {
+func TestMessagesUntilAndArgumentErrors(t *testing.T) {
 	t.Parallel()
+	// --since + --until reads [since, until) chronologically (--until is exclusive).
+	r := tg(t, "messages", "wxid_bob", "--since", "2024-06-03T08:10:00",
+		"--until", "2024-06-03T08:11:00", "--time-bucket", "full").mustSucceed(t)
+	r.stdoutHas(t, "Showing 2 messages", "[2024-06-03 08:10:00] Bob: bob message 21", "[2024-06-03 08:10:30] Me: bob message 22")
+	if strings.Contains(r.Stdout, "bob message 23") || strings.Contains(r.Stdout, "bob message 20") {
+		t.Errorf("--since/--until must bind [08:10:00, 08:11:00) exclusively:\n%s", r.Stdout)
+	}
+
+	// --until without --since defaults to the latest window before --until.
+	r = tg(t, "messages", "wxid_bob", "--until", "2024-06-03T08:01:00", "--limit", "2", "--time-bucket", "full").mustSucceed(t)
+	r.stdoutHas(t, "Showing latest 2 messages", "bob message 01", "bob message 02")
+	if strings.Contains(r.Stdout, "bob message 03") {
+		t.Errorf("--until must exclude the boundary message:\n%s", r.Stdout)
+	}
+
 	tg(t, "messages", "wxid_alice", "--since", "banana").mustFail(t, 1, "--since", "Cannot parse time expression 'banana'")
+	tg(t, "messages", "wxid_alice", "--until", "banana").mustFail(t, 1, "--until", "Cannot parse time expression 'banana'")
+	tg(t, "messages", "wxid_alice", "--limit", "0").mustFail(t, 1, "--limit must be greater than 0")
 	tg(t, "messages", "wxid_alice", "--since", "1h", "--all-time").mustFail(t, 2, "--all-time")
 	tg(t, "messages", "wxid_alice", "--time-bucket", "2d").mustFail(t, 2, "2d")
 	tg(t, "messages", "wxid_alice", "--limit", "-1").mustFail(t, 2)
 	tg(t, "messages").mustFail(t, 2)
-}
-
-func TestSearch(t *testing.T) {
-	runGoldens(t, []cliCase{
-		// Hits are listed oldest first.
-		{name: "search_ideographs", args: []string{"search", "lunch"}},
-		{name: "search_ideographs_since", args: []string{"search", "lunch", "--since", "2024-06-01T09:00:10"}},
-		// Other queries match substrings of the stored text.
-		{name: "search_substring", args: []string{"search", "message"}},
-		{name: "search_mixed", args: []string{"search", "Team meeting"}},
-		{name: "search_limit_more", args: []string{"search", "message", "--limit", "2"}},
-		{name: "search_anonymous", args: []string{"search", "Good morning", "--anonymous"}},
-		{name: "search_no_match", args: []string{"search", "nothing-at-all"}},
-		{name: "search_since_after_all", args: []string{"search", "message", "--since", "1h"}},
-		{name: "search_limit_zero", args: []string{"search", "message", "--limit", "0"},
-			stderrHas: []string{"--limit must be greater than 0"}},
-	})
 }
 
 func TestQuery(t *testing.T) {
@@ -202,7 +200,7 @@ func TestQuery(t *testing.T) {
 func TestQueryAllTime(t *testing.T) {
 	t.Parallel()
 	count := func(args ...string) int {
-		r := tg(t, append([]string{"query", "--since", "2000-01-01", "--format", "json", "--fields", "timestamp"}, args...)...).mustSucceed(t)
+		r := tg(t, append([]string{"query", "--since", "2000-01-01", "--json", "--fields", "timestamp"}, args...)...).mustSucceed(t)
 		return strings.Count(r.Stdout, "\n")
 	}
 	all := count("--all-time")
@@ -217,26 +215,26 @@ func TestQueryAllTime(t *testing.T) {
 	}
 }
 
-func TestQueryJSON(t *testing.T) {
+func TestQueryJSONAndCaseInsensitive(t *testing.T) {
 	t.Parallel()
-	r := tg(t, "query", "--session", "wxid_bob", "--limit", "2", "--format", "json",
-		"--fields", "time,session,sender,type,body,raw_body,timestamp").mustSucceed(t)
+	r := tg(t, "query", "--session", "wxid_bob", "--limit", "2", "--json",
+		"--fields", "time,session,session_id,sender,type,body,raw_body,timestamp").mustSucceed(t)
 	lines := strings.Split(strings.TrimSuffix(r.Stdout, "\n"), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("want one JSON object per line, got:\n%s", r.Stdout)
 	}
 	want := []map[string]any{
-		{"time": "2024-06-03 08:27:00", "session": "Bob", "sender": "Bob", "type": float64(1),
+		{"time": "2024-06-03 08:27:00", "session": "Bob", "session_id": "wxid_bob", "sender": "Bob", "type": float64(1),
 			"body": "bob message 55", "raw_body": "bob message 55", "timestamp": float64(ts("2024-06-03 08:27:00"))},
-		{"time": "2024-06-03 08:26:30", "session": "Bob", "sender": "Me", "type": float64(1),
+		{"time": "2024-06-03 08:26:30", "session": "Bob", "session_id": "wxid_bob", "sender": "Me", "type": float64(1),
 			"body": "bob message 54", "raw_body": "bob message 54", "timestamp": float64(ts("2024-06-03 08:26:30"))},
 	}
 	for i, line := range lines {
 		assertJSONEqual(t, line, want[i])
 	}
-	// Only the requested fields are present.
-	r = tg(t, "query", "--contains", "welcome", "--format", "json", "--fields", "body").mustSucceed(t)
-	assertJSONEqual(t, strings.TrimSpace(r.Stdout), map[string]any{"body": "Hello everyone welcome"})
+	// Only the requested fields are present, and --contains is case-insensitive.
+	r = tg(t, "query", "--contains", "WELCOME", "--json", "--fields", "session_id,body").mustSucceed(t)
+	assertJSONEqual(t, strings.TrimSpace(r.Stdout), map[string]any{"session_id": "team@chatroom", "body": "Hello everyone welcome"})
 }
 
 func TestQueryUntilExclusive(t *testing.T) {
@@ -250,7 +248,7 @@ func TestQueryUntilExclusive(t *testing.T) {
 
 func TestQueryJSONNoRows(t *testing.T) {
 	t.Parallel()
-	r := tg(t, "query", "--contains", "zzz-nothing", "--format", "json").mustSucceed(t)
+	r := tg(t, "query", "--contains", "zzz-nothing", "--json").mustSucceed(t)
 	if r.Stdout != "" {
 		t.Errorf("stdout must be empty, got %q", r.Stdout)
 	}
@@ -263,7 +261,6 @@ func TestQueryArgumentErrors(t *testing.T) {
 	t.Parallel()
 	tg(t, "query", "--contains", "a", "--has", "gif").mustFail(t, 2, "gif")
 	tg(t, "query", "--contains", "a", "--order", "random").mustFail(t, 2)
-	tg(t, "query", "--contains", "a", "--format", "xml").mustFail(t, 2)
 	tg(t, "query", "--contains", "a", "--match-mode", "some").mustFail(t, 2)
 	tg(t, "query", "--contains", "a", "--since", "yesterday-ish").mustFail(t, 1, "yesterday-ish")
 }

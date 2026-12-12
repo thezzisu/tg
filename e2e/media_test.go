@@ -265,7 +265,7 @@ func TestForwardedRecordMediaQueryAndExport(t *testing.T) {
 	// Query --has image and --has file must match the outer forwarded message
 	// once purely from message metadata, even BEFORE any local media cache exists!
 	for _, kind := range []string{"image", "file"} {
-		q := e.run(t, "query", "--session", chatUser, "--has", kind, "--format", "json", "--fields", "timestamp",
+		q := e.run(t, "query", "--session", chatUser, "--has", kind, "--json", "--fields", "timestamp",
 			"--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
 		if rows := strings.Count(q.Stdout, "\n"); rows != 1 {
 			t.Fatalf("query --has %s without cache returned %d rows, want 1:\n%s", kind, rows, q.Stdout)
@@ -674,7 +674,7 @@ func TestForwardedVideosMixedRecordMediaAndExport(t *testing.T) {
 	})
 
 	// 1. `tg query --has video` finds both forwarded records even before cache layout.
-	qv := e.run(t, "query", "--session", chatUser, "--has", "video", "--format", "json", "--fields", "timestamp",
+	qv := e.run(t, "query", "--session", chatUser, "--has", "video", "--json", "--fields", "timestamp",
 		"--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
 	if rows := strings.Count(qv.Stdout, "\n"); rows != 2 {
 		t.Fatalf("query --has video rows = %d, want 2:\n%s", rows, qv.Stdout)
@@ -934,7 +934,7 @@ func TestCrossPipelineAttachmentConsistency(t *testing.T) {
 
 	// 1. `tg query --has` must find the text-wrapped forwarded record (local_type=1) for image, sticker, and voice!
 	for kind, wantCount := range map[string]int{"image": 2, "video": 1, "sticker": 2, "voice": 1} {
-		qr := e.run(t, "query", "--session", chatUser, "--has", kind, "--format", "json", "--fields", "timestamp",
+		qr := e.run(t, "query", "--session", chatUser, "--has", kind, "--json", "--fields", "timestamp",
 			"--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
 		if got := strings.Count(qr.Stdout, "\n"); got != wantCount {
 			t.Fatalf("query --has %s returned %d rows, want %d:\n%s", kind, got, wantCount, qr.Stdout)
@@ -1420,7 +1420,7 @@ func TestTopLevelIntegrityBoundsAndRemoteVideoManifest(t *testing.T) {
 
 	// C. Finder remote video card: `query --has video` matches 1 row, and
 	//    `export --json` keeps status="complete" while listing category="remote_video", status="remote_only".
-	qr := e.run(t, "query", "--session", chatRemote, "--has", "video", "--format", "json", "--fields", "timestamp",
+	qr := e.run(t, "query", "--session", chatRemote, "--has", "video", "--json", "--fields", "timestamp",
 		"--db-dir", remoteDBDir, "--state-db", remoteStateDB).mustSucceed(t)
 	if strings.Count(qr.Stdout, "\n") != 1 {
 		t.Fatalf("query --has video on remote video chat = %q", qr.Stdout)
@@ -1620,7 +1620,7 @@ func TestMultiShardVoicesResourcePackedKeyRotationAndNonMD5Isolation(t *testing.
 	// 2. `tg messages` and `tg query --contains` see resImgID hydrated from message_resource.db!
 	chatMsgs := e.run(t, "messages", chatUser, "--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
 	chatMsgs.stdoutHas(t, "[img:"+resImgID+"]", "[img:"+rotImgID+"]")
-	qr := e.run(t, "query", "--session", chatUser, "--contains", resImgID, "--format", "json", "--fields", "body",
+	qr := e.run(t, "query", "--session", chatUser, "--contains", resImgID, "--json", "--fields", "body",
 		"--db-dir", dbDir, "--state-db", stateDB).mustSucceed(t)
 	if strings.Count(qr.Stdout, "\n") != 1 {
 		t.Fatalf("query --contains %s missed message_resource.db packed_info:\n%s", resImgID, qr.Stdout)

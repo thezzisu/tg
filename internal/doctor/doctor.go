@@ -199,7 +199,6 @@ func (r *report) direct(root, stateDBPath string) *store.Store {
 	}
 	r.status("direct source", render.StatusOK, "")
 	r.database(st, resolve.SessionDB, "session db")
-	r.database(st, history.FTSDB, "message FTS")
 	return st
 }
 

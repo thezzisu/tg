@@ -67,18 +67,6 @@ func printable(r rune) bool {
 	return true
 }
 
-// TruncatePreview cuts content to maxChars runes, adding "..." when cut.
-func TruncatePreview(content string, maxChars int) string {
-	n := 0
-	for i := range content {
-		if n == maxChars {
-			return content[:i] + "..."
-		}
-		n++
-	}
-	return content
-}
-
 // out buffers lines and keeps the first write error.
 type out struct {
 	w   *bufio.Writer
@@ -147,7 +135,6 @@ func Sessions(w io.Writer, list history.SessionList, query string, loc *time.Loc
 type MessagesView struct {
 	// SessionQuery is the session as the user typed it.
 	SessionQuery string
-	Search       string
 	Sender       string
 	Order        msgdb.Order
 	Offset       int
@@ -164,9 +151,6 @@ func Messages(w io.Writer, page history.MessagePage, v MessagesView) error {
 	msgs := page.Messages
 	if len(msgs) > 0 {
 		o.line("Chat with: %s (%s)", Term(page.DisplayName), Term(page.Username))
-		if v.Search != "" {
-			o.line("Search: '%s'", v.Search)
-		}
 		if v.Sender != "" {
 			o.line("Sender: '%s'", v.Sender)
 		}
@@ -231,39 +215,6 @@ func mediaHint(o *out, session string, contents func(func(string) bool)) {
 			return
 		}
 	}
-}
-
-const searchPreviewChars = 100
-
-// Search renders search hits, then the empty-result note.
-func Search(w io.Writer, query string, res history.SearchResults, loc *time.Location) error {
-	o := newOut(w)
-	hits := res.Hits
-	if len(hits) == 0 {
-		o.line("No messages found for '%s'.", query)
-		return o.done()
-	}
-	if res.HasMore {
-		o.line("Search results for '%s': showing latest %d matches (more available)", query, len(hits))
-	} else {
-		o.line("Search results for '%s': %d matches", query, len(hits))
-	}
-	o.blank()
-	for i, h := range hits {
-		o.line("[%d] %s | %s: %s", i+1, tgtime.FormatLocal(h.CreateTime, loc), Term(h.SessionDisplay),
-			TruncatePreview(h.Content, searchPreviewChars))
-	}
-	if res.HasMore {
-		o.line("... more older results available")
-	}
-	mediaHint(o, "<chat>", func(yield func(string) bool) {
-		for _, h := range hits {
-			if !yield(h.Content) {
-				return
-			}
-		}
-	})
-	return o.done()
 }
 
 // Members renders a members report.

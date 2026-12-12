@@ -23,25 +23,32 @@ func TestArgv(t *testing.T) {
 	}
 	for _, args := range [][]string{{"--help"}, {"help"}} {
 		r := e.run(t, args...).mustSucceed(t)
-		r.stdoutHas(t, "Usage: tg", "sessions", "unread", "members", "messages", "search",
+		r.stdoutHas(t, "Usage: tg", "sessions", "unread", "members", "messages",
 			"query", "media", "export", "doctor", "keys", "skills", "completions")
+		if strings.Contains(r.Stdout, "\n  search ") {
+			t.Errorf("retired search subcommand still listed in --help:\n%s", r.Stdout)
+		}
 		lower := strings.ToLower(r.Stdout)
 		if strings.Contains(lower, "green app") {
 			t.Errorf("--help must not reveal any product name:\n%s", r.Stdout)
 		}
 	}
 	r = e.run(t, "messages", "--help").mustSucceed(t)
-	r.stdoutHas(t, "--limit", "--offset", "--since", "--all-time", "--head", "--search",
+	r.stdoutHas(t, "--limit", "--offset", "--since", "--until", "--all-time", "--head",
 		"--sender", "--time-bucket", "--anonymous", "--db-dir", "--state-db")
+	if strings.Contains(r.Stdout, "--search") {
+		t.Errorf("retired --search flag still listed in messages --help:\n%s", r.Stdout)
+	}
 
 	// No command or unknown command is a usage error (exit 2).
 	e.run(t).mustFail(t, 2)
-	for _, unknown := range []string{"wxid_bob", "skill", "mcp", "decrypt", "sql"} {
+	for _, unknown := range []string{"wxid_bob", "skill", "mcp", "decrypt", "sql", "search"} {
 		e.run(t, unknown).mustFail(t, 2, unknown)
 	}
 	e.run(t, "sessions", "--bogus").mustFail(t, 2, "--bogus")
 	e.run(t, "messages", "wxid_bob", "--tail").mustFail(t, 2, "--tail")
-	e.run(t, "search", "lunch", "--all-time").mustFail(t, 2, "--all-time")
+	e.run(t, "messages", "wxid_bob", "--search", "lunch").mustFail(t, 2, "--search")
+	e.run(t, "query", "--contains", "lunch", "--format", "json").mustFail(t, 2, "--format")
 	e.run(t, "completions", "nushell").mustFail(t, 2)
 }
 
@@ -63,7 +70,7 @@ func TestSourceErrors(t *testing.T) {
 
 	missingState := filepath.Join(e.Tmp, "state.db")
 	for _, args := range [][]string{
-		{"sessions"}, {"unread"}, {"messages", "wxid_bob"}, {"search", "message"},
+		{"sessions"}, {"unread"}, {"messages", "wxid_bob"},
 		{"query", "--contains", "x"}, {"members", "team@chatroom"},
 	} {
 		r := e.run(t, append(args, "--db-dir", fx.DBDir, "--state-db", missingState)...)
@@ -248,8 +255,8 @@ func TestKeysErrors(t *testing.T) {
 	if _, err := os.Stat(out); err == nil {
 		t.Error("a failed keys run wrote the state database")
 	}
-	e.run(t, "keys", "--method", "bogus").mustFail(t, 2, "bogus")
-	e.run(t, "keys", "--method", "gdb-login").mustFail(t, 2, "gdb-login")
-	e.run(t, "keys", "bogus").mustFail(t, 1, "bogus")
-	e.run(t, "keys", "login", "--method", "login").mustFail(t, 1, "once")
+	e.run(t, "keys", "bogus").mustFail(t, 2, "bogus")
+	e.run(t, "keys", "gdb-login").mustFail(t, 2, "gdb-login")
+	e.run(t, "keys", "auto", "login").mustFail(t, 2)
+	e.run(t, "keys", "--method", "login").mustFail(t, 2, "--method")
 }

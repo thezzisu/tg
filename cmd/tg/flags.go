@@ -67,3 +67,18 @@ func valueArgs(name string, allowed ...string) cobra.PositionalArgs {
 		return nil
 	}
 }
+
+func optValueArgs(name string, allowed ...string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return nil
+		}
+		if len(args) > 1 {
+			return fmt.Errorf("expected at most one [%s]", strings.ToUpper(name))
+		}
+		if !slices.Contains(allowed, args[0]) {
+			return fmt.Errorf("invalid value '%s' for '[%s]' [possible values: %s]", args[0], strings.ToUpper(name), strings.Join(allowed, ", "))
+		}
+		return nil
+	}
+}

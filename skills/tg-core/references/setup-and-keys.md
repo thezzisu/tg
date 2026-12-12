@@ -60,5 +60,5 @@ tg doctor "Alice"
 2. Built-in HEVC image decoder (`OK (built-in)`) and built-in voice WAV decoder (`OK (built-in)`)
 3. Usable keys count in `state.db`
 4. Source `db_storage` directory, numbered chat shards, official-account shards, key coverage (`N/N message dbs`), and live WAL count
-5. Read-only snapshot open of `session.db` and `message_fts.db`
+5. Read-only snapshot open of `session.db`
 6. Optional chat resolution, message table name, and row count across shards
