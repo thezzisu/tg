@@ -24,7 +24,7 @@ func TestArgv(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"help"}} {
 		r := e.run(t, args...).mustSucceed(t)
 		r.stdoutHas(t, "Usage: tg", "sessions", "unread", "members", "messages",
-			"query", "media", "export", "doctor", "keys", "skills", "completions")
+			"query", "media", "export", "doctor", "keys", "skills", "update", "completions")
 		if strings.Contains(r.Stdout, "\n  search ") {
 			t.Errorf("retired search subcommand still listed in --help:\n%s", r.Stdout)
 		}
@@ -39,6 +39,9 @@ func TestArgv(t *testing.T) {
 	if strings.Contains(r.Stdout, "--search") {
 		t.Errorf("retired --search flag still listed in messages --help:\n%s", r.Stdout)
 	}
+
+	r = e.run(t, "update", "--help").mustSucceed(t)
+	r.stdoutHas(t, "--check", "--version", "--force")
 
 	// No command or unknown command is a usage error (exit 2).
 	e.run(t).mustFail(t, 2)

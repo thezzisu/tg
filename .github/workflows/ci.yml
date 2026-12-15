@@ -89,3 +89,11 @@ jobs:
             ./bin/tg --help >/dev/null
             ! otool -L bin/tg | grep -E 'lib(sqlite3|sqlcipher|crypto|ssl)'
           fi
+
+      - name: Verify install scripts
+        shell: bash
+        run: |
+          sh -n scripts/install.sh
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            powershell -NoProfile -Command '$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/install.ps1", [ref]$null, [ref]$errs); if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }'
+          fi

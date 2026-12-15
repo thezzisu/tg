@@ -15,6 +15,7 @@ import (
 	"github.com/thezzisu/tg/v2/internal/capture"
 	"github.com/thezzisu/tg/v2/internal/env"
 	"github.com/thezzisu/tg/v2/internal/render"
+	"github.com/thezzisu/tg/v2/internal/selfupdate"
 )
 
 var errSilentExit = errors.New("silent exit")
@@ -45,6 +46,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: Do not run tg with sudo; run 'tg keys login' directly as your normal user (it invokes sudo internally only for the kernel probe).")
 		os.Exit(1)
 	}
+
+	selfupdate.CleanupOld()
 
 	cobra.EnableCommandSorting = false
 	e := env.FromProcess()

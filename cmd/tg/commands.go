@@ -116,7 +116,7 @@ func newRoot(e env.Env) (*cobra.Command, *bool) {
 		keysCmd(e, &jsonMode), sessionsCmd(e, &jsonMode, history.AllSessions), sessionsCmd(e, &jsonMode, history.UnreadSessions),
 		membersCmd(e, &jsonMode), doctorCmd(e, &jsonMode), messagesCmd(e, &jsonMode),
 		queryCmd(e, &jsonMode), mediaCmd(e, &jsonMode), exportCmd(e, &jsonMode), skillsCmd(e, &jsonMode),
-		completionsCmd(root),
+		updateCmd(e, &jsonMode), completionsCmd(root),
 	)
 	return root, &jsonMode
 }

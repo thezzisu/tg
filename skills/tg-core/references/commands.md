@@ -102,6 +102,14 @@ Serve version-matched bundled agent skills directly from the embedded `skills/` 
 - `tg skills get <name>... [--ref <ref>] [--full] [--all]`: print skill markdown or specific references.
 - `tg skills path [name]`: print active skills source or path for a skill.
 
+### `tg update`
+
+Update `tg` in place from GitHub Releases (verifies SHA-256 against `checksums.txt` before replacing the binary).
+
+- `--check`: check whether a newer release is available without modifying the binary.
+- `--version <tag>`: install a specific release version (e.g. `v2.0.8`).
+- `--force`: reinstall even when the current version already matches.
+
 ### `tg completions <fish|zsh|bash|powershell>`
 
 Write shell completion script to stdout.
