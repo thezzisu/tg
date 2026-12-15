@@ -223,7 +223,7 @@ function Install-Tg {
 
         $actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actualHash -ne $expectedHash) {
-            throw "Checksum mismatch for $archive: expected $expectedHash, got $actualHash"
+            throw "Checksum mismatch for ${archive}: expected $expectedHash, got $actualHash"
         }
 
         $extractDir = Join-Path $tmpDir 'extract'
