@@ -161,8 +161,12 @@ func TestRunTarGzUpdateAndSymlink(t *testing.T) {
 	if !res.UpdateAvailable || !res.Updated || res.TargetVersion != "v2.0.8" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if res.Executable != realExe {
-		t.Errorf("Executable = %q, want resolved target %q", res.Executable, realExe)
+	wantRealExe, err := filepath.EvalSymlinks(realExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Executable != wantRealExe {
+		t.Errorf("Executable = %q, want resolved target %q", res.Executable, wantRealExe)
 	}
 	got, err := os.ReadFile(realExe)
 	if err != nil {
