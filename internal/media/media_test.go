@@ -454,7 +454,7 @@ func TestFileStorageLayoutIsDiscoverable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(imageAttachment, cacheImgID+".dat"), pngHead, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cache := newCache(env.Env{}, base, "session", "")
+	cache := NewCacheAtBase(env.Env{}, base, "session", "")
 	if loc, err := cache.Find(cacheImgID, Original); err != nil || loc.Path != filepath.Join(imageAttachment, cacheImgID+".dat") {
 		t.Errorf("Cache.Find on FileStorage = %+v, %v", loc, err)
 	}
@@ -641,7 +641,7 @@ func TestCacheForwardedRecImages(t *testing.T) {
 	chatUser := paths.AccountIDPrefix + "friend"
 	chatHash := md5Hex(chatUser)
 
-	kvDirs := paths.KVCommCandidateDirsForAccount(home, base)
+	kvDirs := paths.View{Home: home}.KVCommDirs(base)
 	if len(kvDirs) == 0 {
 		t.Fatal("no kvcomm candidate directories")
 	}
@@ -734,7 +734,7 @@ func TestForwardedVideoAndCoverLookupAndVerification(t *testing.T) {
 		recDir    = "rec_vid_01"
 	)
 	base := filepath.Join(paths.DocumentsAccountFilesDir(home), accountID+"_abcd")
-	kvDir := paths.KVCommCandidateDirsForAccount(home, base)[0]
+	kvDir := paths.View{Home: home}.KVCommDirs(base)[0]
 	if err := os.MkdirAll(kvDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

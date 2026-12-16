@@ -37,6 +37,23 @@ func TestDecoderResolvesRealAarch64AddressMaterialization(t *testing.T) {
 	}
 }
 
+func TestGlobalSlotCheckerAcceptsRelocatedAndWritableSlots(t *testing.T) {
+	slots := globalSlotChecker{
+		relocated: map[uint64]bool{0x1000: true},
+		writable:  []addressRange{{start: 0x2000, end: 0x3000}},
+	}
+	for _, addr := range []uint64{0x1000, 0x2000, 0x2fff} {
+		if !slots.contains(addr) {
+			t.Fatalf("contains(%#x) = false, want true", addr)
+		}
+	}
+	for _, addr := range []uint64{0x0fff, 0x3000, 0x4000} {
+		if slots.contains(addr) {
+			t.Fatalf("contains(%#x) = true, want false", addr)
+		}
+	}
+}
+
 func TestSingleHookRejectsAmbiguity(t *testing.T) {
 	_, err := singleHook(map[uint64]bool{0x1000: true, 0x2000: true}, "AArch64")
 	if err == nil || !strings.Contains(err.Error(), "ambiguous") {

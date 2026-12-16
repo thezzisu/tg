@@ -23,20 +23,20 @@ func TestFileOffsetFromSegments(t *testing.T) {
 	}
 }
 
-func TestUprobeRegistersPerArch(t *testing.T) {
-	ptr, length, ok := uprobeRegisters(archX8664)
-	if !ok || ptr != "si" || length != "dx" {
-		t.Fatalf("x86_64 regs = (%q, %q, %v), want (si, dx, true)", ptr, length, ok)
+func TestUprobeMaterialFetchesPerArch(t *testing.T) {
+	ptr, length, ok := uprobeMaterialFetches(archX8664)
+	if !ok || ptr != "+8(%si)" || length != "+16(%si)" {
+		t.Fatalf("x86_64 fetches = (%q, %q, %v), want (+8(%%si), +16(%%si), true)", ptr, length, ok)
 	}
-	ptr, length, ok = uprobeRegisters(archAarch64)
-	if !ok || ptr != "x1" || length != "x2" {
-		t.Fatalf("aarch64 regs = (%q, %q, %v), want (x1, x2, true)", ptr, length, ok)
+	ptr, length, ok = uprobeMaterialFetches(archAarch64)
+	if !ok || ptr != "+8(%x1)" || length != "+16(%x1)" {
+		t.Fatalf("aarch64 fetches = (%q, %q, %v), want (+8(%%x1), +16(%%x1), true)", ptr, length, ok)
 	}
 }
 
 func TestBuildFetchArgs(t *testing.T) {
-	got := buildFetchArgs("si", "dx")
-	want := "w0=+0(%si):x64 w1=+8(%si):x64 w2=+16(%si):x64 w3=+24(%si):x64 len=%dx:u64"
+	got := buildFetchArgs("+8(%si)", "+16(%si)")
+	want := "w0=+0(+8(%si)):x64 w1=+8(+8(%si)):x64 w2=+16(+8(%si)):x64 w3=+24(+8(%si)):x64 len=+16(%si):u64"
 	if got != want {
 		t.Fatalf("buildFetchArgs =\n  %q\nwant\n  %q", got, want)
 	}
@@ -52,9 +52,7 @@ func TestParseTraceLineCapturesMaterial(t *testing.T) {
 	if hit.length != 0x20 {
 		t.Fatalf("length = %#x, want 0x20", hit.length)
 	}
-	material := hit.material()
-	defer material.Wipe()
-	got := material.Bytes()
+	got := hit.materialBytes()
 	for i := 0; i < capturedMaterialLen; i++ {
 		if got[i] != byte(i+1) {
 			t.Fatalf("material[%d] = %#x, want %#x", i, got[i], i+1)
@@ -92,19 +90,5 @@ func TestParseTraceLineAcceptsDecimalLength(t *testing.T) {
 	hit, ok := parseTraceLine(line)
 	if !ok || hit.length != 32 {
 		t.Fatalf("decimal length parse = (%v, %d), want (true, 32)", ok, hit.length)
-	}
-}
-
-func TestCaptureStateString(t *testing.T) {
-	for state, want := range map[captureState]string{
-		stateInit:       "init",
-		stateInstance:   "instance",
-		stateRegistered: "registered",
-		stateEnabled:    "enabled",
-		stateCaptured:   "captured",
-	} {
-		if got := state.String(); got != want {
-			t.Fatalf("state %d string = %q, want %q", state, got, want)
-		}
 	}
 }

@@ -11,9 +11,8 @@ const (
 )
 
 type sectionData struct {
-	address    uint64
-	fileOffset uint64
-	data       []byte
+	address uint64
+	data    []byte
 }
 
 func findX86RIPRefs(text *sectionData, opcode [3]byte, target uint64) []int {

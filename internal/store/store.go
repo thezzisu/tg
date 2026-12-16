@@ -39,33 +39,70 @@ type entry struct {
 	key    [32]byte
 }
 
-// Discover resolves the database directory (auto-detected under $HOME when
-// dbDir is empty), loads keys from stateDBPath, and catalogs every *.db file.
-func Discover(dbDir, stateDBPath string) (*Store, error) {
+// Discover opens the selected source. Ordinary reads can stop before scanning
+// the directory if the state database is missing or unusable.
+func Discover(view paths.View, dbDir, stateDBPath string) (*Store, error) {
+	return discover(view, dbDir, stateDBPath, nil)
+}
+
+// Diagnostics records partial results even if a source cannot be opened.
+// It contains no key material and remains valid after the store is closed.
+type Diagnostics struct {
+	Root       string
+	StateErr   error
+	HasState   bool
+	KeyCount   int
+	CatalogErr error
+	Files      []keys.SourceDatabase
+}
+
+// Diagnose includes the file catalog even when only the state check failed.
+// The caller owns the returned store, just as with Discover.
+func Diagnose(view paths.View, dbDir, stateDBPath string) (Diagnostics, *Store, error) {
+	var d Diagnostics
+	s, err := discover(view, dbDir, stateDBPath, &d)
+	return d, s, err
+}
+
+func discover(view paths.View, dbDir, stateDBPath string, d *Diagnostics) (*Store, error) {
 	state, loadErr := keys.LoadState(stateDBPath)
-	if state != nil {
-		defer state.Wipe()
+	defer state.Wipe()
+	root, km, err := resolveRoot(view, dbDir, state)
+	if d != nil {
+		*d = Diagnostics{Root: root, StateErr: loadErr, HasState: state != nil, KeyCount: state.TotalKeys()}
 	}
-	root, km, err := resolveRoot(dbDir, state)
 	if err != nil {
 		return nil, err
 	}
 	recovery := paths.KeyRecoveryCommand(dbDir, stateDBPath)
-	if loadErr != nil {
-		return nil, fmt.Errorf("%w; repair with: %s", loadErr, recovery)
+	switch {
+	case loadErr != nil:
+		err = fmt.Errorf("%w; repair with: %s", loadErr, recovery)
+	case state == nil:
+		err = fmt.Errorf("Database keys are missing at %s; run: %s", stateDBPath, recovery)
+	case km == nil:
+		err = fmt.Errorf("Database keys for %s are missing at %s; run: %s", root, stateDBPath, recovery)
 	}
-	if state == nil {
-		return nil, fmt.Errorf("Database keys are missing at %s; run: %s", stateDBPath, recovery)
+	if err != nil && d == nil {
+		return nil, err
 	}
-	if km == nil {
-		return nil, fmt.Errorf("Database keys for %s are missing at %s; run: %s", root, stateDBPath, recovery)
+	sources, catalogErr := keys.CollectSourceDatabases(root)
+	if d != nil {
+		d.Files, d.CatalogErr = sources, catalogErr
 	}
-	sources, err := keys.CollectSourceDatabases(root)
 	if err != nil {
 		return nil, err
 	}
+	if catalogErr != nil {
+		return nil, catalogErr
+	}
+	return newStore(root, recovery, sources, km), nil
+}
+
+func newStore(root, recovery string, sources []keys.SourceDatabase, km keys.KeyMap) *Store {
 	s := &Store{
 		Root:           root,
+		accountUser:    paths.StorageAccountID(root),
 		databases:      make(map[string]entry, len(sources)),
 		keyRecovery:    recovery,
 		snapshotSource: map[string]string{},
@@ -74,39 +111,29 @@ func Discover(dbDir, stateDBPath string) (*Store, error) {
 		dk, ok := km[src.RelPath]
 		s.databases[src.RelPath] = entry{path: src.FullPath, hasKey: ok, key: dk.Key}
 	}
-	for dir, i := filepath.Dir(root), 0; i < 2; dir, i = filepath.Dir(dir), i+1 {
-		if id := paths.AccountID(dir); id != "" {
-			s.accountUser = id
-			break
-		}
-	}
-	return s, nil
+	return s
 }
 
-func resolveRoot(dbDir string, state *keys.State) (string, keys.KeyMap, error) {
+// resolveRoot selects the explicit directory or the most recent candidate,
+// preferring a match in state. Diagnostics and normal reads use the same order.
+func resolveRoot(view paths.View, dbDir string, state *keys.State) (string, keys.KeyMap, error) {
 	if dbDir != "" {
 		if st, err := os.Stat(dbDir); err != nil || !st.IsDir() {
 			return "", nil, fmt.Errorf("Source database directory does not exist: %s", dbDir)
 		}
-		var km keys.KeyMap
-		if state != nil {
-			km, _ = state.Resolve(dbDir)
-		}
+		km, _ := state.Resolve(dbDir)
 		return dbDir, km, nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	if view.Home == "" {
 		return "", nil, errors.New("Cannot find home directory for source discovery")
 	}
-	candidates := paths.FindDBStorageDirs(home)
+	candidates := view.DBStorageDirs()
 	if len(candidates) == 0 {
 		return "", nil, errors.New("Cannot auto-detect the source database directory; use --db-dir")
 	}
-	if state != nil {
-		for _, cand := range candidates {
-			if km, ok := state.Resolve(cand); ok {
-				return cand, km, nil
-			}
+	for _, cand := range candidates {
+		if km, ok := state.Resolve(cand); ok {
+			return cand, km, nil
 		}
 	}
 	return candidates[0], nil, nil
@@ -124,6 +151,9 @@ func (s *Store) Has(rel string) bool {
 	_, ok := s.databases[rel]
 	return ok
 }
+
+// HasKey reports whether a cataloged file has a matching state entry.
+func (s *Store) HasKey(rel string) bool { return s.databases[rel].hasKey }
 
 // Databases lists cataloged relative paths in sorted order.
 func (s *Store) Databases() []string {

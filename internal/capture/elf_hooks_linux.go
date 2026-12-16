@@ -12,7 +12,7 @@ import (
 
 // ---- x86_64 -----------------------------------------------------------------
 
-func findX8664Hook(text, rodata *sectionData, relocations map[uint64]bool, unwind *unwindSections) (uint64, error) {
+func findX8664Hook(text, rodata *sectionData, slots globalSlotChecker, unwind *unwindSections) (uint64, error) {
 	candidates := map[uint64]bool{}
 	for _, anchorOffset := range findBytes(rodata.data, paths.CipherConfigAnchor) {
 		anchorAddress := rodata.address + uint64(anchorOffset)
@@ -24,15 +24,15 @@ func findX8664Hook(text, rodata *sectionData, relocations map[uint64]bool, unwin
 			if !ok {
 				continue
 			}
-			globalAddress, ok := addSigned(text.address+uint64(firstRef), int64(disp))
-			if !ok || !relocations[globalAddress] {
+			slotAddress, ok := addSigned(text.address+uint64(firstRef), int64(disp))
+			if !ok || !slots.contains(slotAddress) {
 				continue
 			}
 			anchorStart, _, err := unwind.functionRange(text.address + uint64(firstRef))
 			if err != nil {
 				return 0, err
 			}
-			for _, secondRef := range findX86RIPRefs(text, x8664LeaRSI, globalAddress) {
+			for _, secondRef := range findX86RIPRefs(text, x8664LeaRSI, slotAddress) {
 				address := text.address + uint64(secondRef)
 				start, _, err := unwind.functionRange(address)
 				if err != nil {
@@ -54,7 +54,7 @@ const (
 	aarch64ADRPClass     uint32 = 0x90000000
 )
 
-func findAarch64Hook(text, rodata *sectionData, relocations map[uint64]bool, unwind *unwindSections) (uint64, error) {
+func findAarch64Hook(text, rodata *sectionData, slots globalSlotChecker, unwind *unwindSections) (uint64, error) {
 	adrpIndices := aarch64ADRPIndices(text.data)
 	candidates := map[uint64]bool{}
 	for _, anchorOffset := range findBytes(rodata.data, paths.CipherConfigAnchor) {
@@ -69,7 +69,7 @@ func findAarch64Hook(text, rodata *sectionData, relocations map[uint64]bool, unw
 				return 0, err
 			}
 			for _, slot := range aarch64LoadTargetsInBlock(text, adrpIndices, block) {
-				if !relocations[slot] {
+				if !slots.contains(slot) {
 					continue
 				}
 				for _, slotRef := range aarch64ADRPLdrRefs(text, adrpIndices, slot) {

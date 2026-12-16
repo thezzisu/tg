@@ -13,6 +13,7 @@ import (
 	"github.com/thezzisu/tg/v2/internal/env"
 	"github.com/thezzisu/tg/v2/internal/history"
 	"github.com/thezzisu/tg/v2/internal/msgdb"
+	"github.com/thezzisu/tg/v2/internal/paths"
 	"github.com/thezzisu/tg/v2/internal/render"
 	"github.com/thezzisu/tg/v2/internal/resolve"
 	"github.com/thezzisu/tg/v2/internal/store"
@@ -33,10 +34,11 @@ type sourceFlags struct {
 	dbDir   string
 	stateDB string
 	jobs    uint
+	view    paths.View
 }
 
 func addSource(cmd *cobra.Command, e env.Env) *sourceFlags {
-	s := &sourceFlags{}
+	s := &sourceFlags{view: e.ClientPaths()}
 	f := cmd.Flags()
 	f.StringVar(&s.dbDir, "db-dir", "", "Path to encrypted source databases (auto-detected if omitted)")
 	f.StringVar(&s.stateDB, "state-db", e.StateDBPath(), "Path to tg state database")
@@ -46,7 +48,9 @@ func addSource(cmd *cobra.Command, e env.Env) *sourceFlags {
 	return s
 }
 
-func (s *sourceFlags) open() (*store.Store, error) { return store.Discover(s.dbDir, s.stateDB) }
+func (s *sourceFlags) open() (*store.Store, error) {
+	return store.Discover(s.view, s.dbDir, s.stateDB)
+}
 
 // usageError forces exit code 2 for argument-shape errors returned inside RunE.
 type usageError struct{ err error }

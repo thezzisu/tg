@@ -8,11 +8,6 @@ import (
 	"unicode/utf16"
 )
 
-const (
-	myDocumentPrefix = "MyDocument:"
-	appDataPrefix    = "Appdata:"
-)
-
 func windowsLastDirConfigName() string {
 	sum := md5.Sum([]byte(windowsLastDirKey))
 	return hex.EncodeToString(sum[:]) + ".ini"
@@ -29,81 +24,50 @@ func windowsAppDataRoots(home, roamingAppData string) []string {
 	return uniqueWindowsPaths(roots...)
 }
 
-// parseWindowsLocationFile parses the client's storage-location pointer file
-// (<md5>.ini under %APPDATA%), which stores a single raw path or a
-// MyDocument:/Appdata: prefixed path, as well as SavePath= entries.
-func parseWindowsLocationFile(data []byte, documentsDir, appDataDir string) []string {
-	text := decodeWindowsConfig(data)
+// Both formats accept SavePath. Only the location pointer accepts bare paths.
+func windowsPathValues(data []byte, documentsDir, appDataDir string, allowBare bool) []string {
 	var roots []string
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		line = strings.TrimPrefix(line, "\ufeff")
-		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
+	for line := range strings.SplitSeq(decodeWindowsConfig(data), "\n") {
+		line = strings.TrimPrefix(strings.TrimSpace(line), "\ufeff")
+		if line == "" || line[0] == ';' || line[0] == '#' || line[0] == '[' {
 			continue
 		}
 		if key, value, ok := strings.Cut(line, "="); ok {
-			if strings.EqualFold(strings.TrimSpace(key), "savepath") {
-				if expanded := expandWindowsLocationToken(value, documentsDir, appDataDir); expanded != "" {
-					roots = append(roots, expanded)
-				}
+			if !strings.EqualFold(strings.TrimSpace(key), "savepath") {
+				continue
 			}
+			line = strings.TrimSpace(value)
+		} else if !allowBare {
 			continue
 		}
-		if expanded := expandWindowsLocationToken(line, documentsDir, appDataDir); expanded != "" {
-			roots = append(roots, expanded)
-		}
-	}
-	return roots
-}
-
-func parseWindowsConfig(data []byte) []string {
-	text := decodeWindowsConfig(data)
-	var roots []string
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok || strings.ToLower(strings.TrimSpace(strings.TrimPrefix(key, "\ufeff"))) != "savepath" {
-			continue
-		}
-		if value = strings.TrimSpace(value); value != "" {
-			roots = append(roots, value)
+		if path := expandWindowsLocationToken(line, documentsDir, appDataDir); path != "" {
+			roots = append(roots, path)
 		}
 	}
 	return roots
 }
 
 func expandWindowsLocationToken(raw, documentsDir, appDataDir string) string {
-	val := strings.TrimSpace(strings.Trim(raw, `"'`))
-	val = strings.TrimPrefix(val, `\\?\`)
-	if val == "" {
-		return ""
+	val := windowsPathValue(raw)
+	name, rest, ok := strings.Cut(val, ":")
+	if !ok {
+		return val
 	}
-	if len(val) >= len(myDocumentPrefix) && strings.EqualFold(val[:len(myDocumentPrefix)], myDocumentPrefix) {
-		if documentsDir == "" {
-			return ""
-		}
-		rest := strings.TrimLeft(strings.ReplaceAll(val[len(myDocumentPrefix):], "/", `\`), `\`)
-		base := strings.TrimRight(strings.ReplaceAll(documentsDir, "/", `\`), `\`)
-		if rest == "" {
-			return base
-		}
-		return base + `\` + rest
+	var base string
+	switch {
+	case strings.EqualFold(name, "MyDocument"):
+		base = documentsDir
+	case strings.EqualFold(name, "Appdata"):
+		base = appDataDir
+	default:
+		return val
 	}
-	if len(val) >= len(appDataPrefix) && strings.EqualFold(val[:len(appDataPrefix)], appDataPrefix) {
-		if appDataDir == "" {
-			return ""
-		}
-		rest := strings.TrimLeft(strings.ReplaceAll(val[len(appDataPrefix):], "/", `\`), `\`)
-		base := strings.TrimRight(strings.ReplaceAll(appDataDir, "/", `\`), `\`)
-		if rest == "" {
-			return base
-		}
-		return base + `\` + rest
+	base = strings.TrimRight(strings.ReplaceAll(base, "/", `\`), `\`)
+	rest = strings.TrimLeft(strings.ReplaceAll(rest, "/", `\`), `\`)
+	if base == "" || rest == "" {
+		return base
 	}
-	return val
+	return base + `\` + rest
 }
 
 func decodeWindowsConfig(data []byte) string {
@@ -120,7 +84,7 @@ func decodeWindowsConfig(data []byte) string {
 				zeroOdd++
 			}
 		}
-		if pairs > 0 && zeroOdd*4 >= pairs {
+		if zeroOdd*4 >= pairs {
 			return decodeUTF16(data, binary.LittleEndian)
 		}
 	}
@@ -138,12 +102,19 @@ func decodeUTF16(data []byte, order binary.ByteOrder) string {
 	return string(utf16.Decode(words))
 }
 
-func normalizeWindowsPathValue(value string, getenv func(string) string) string {
-	value = strings.TrimSpace(strings.Trim(value, `"'`))
-	value = strings.TrimPrefix(value, `\\?\`)
-	if value == "" {
-		return ""
+func windowsPathValue(raw string) string {
+	value := strings.TrimSpace(strings.Trim(strings.TrimSpace(raw), `"'`))
+	if rest, ok := strings.CutPrefix(value, `\\?\`); ok {
+		if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
+			return `\\` + rest[4:]
+		}
+		return rest
 	}
+	return value
+}
+
+func normalizeWindowsPathValue(value string, getenv func(string) string) string {
+	value = windowsPathValue(value)
 	var expanded strings.Builder
 	for len(value) > 0 {
 		start := strings.IndexByte(value, '%')
@@ -186,11 +157,6 @@ func windowsPathBase(path string) string {
 		return path[index+1:]
 	}
 	return path
-}
-
-func windowsDataRootCandidates(value string, getenv func(string) string) []string {
-	var roots []string
-	return uniqueWindowsPaths(appendWindowsDataRoot(roots, value, getenv)...)
 }
 
 func windowsKVCommCandidates(home, roamingAppData, accountDir string, netSubdirs []string) []string {

@@ -2,28 +2,23 @@ package paths
 
 import (
 	"encoding/binary"
-	"reflect"
+	"slices"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestParseWindowsConfig(t *testing.T) {
-	input := []byte("[General]\r\nSavePath=D:\\Archive\\ClientData\r\nBackupPath=E:\\Backups\r\n")
-	want := []string{"D:\\Archive\\ClientData"}
-	if got := parseWindowsConfig(input); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parseWindowsConfig = %#v, want %#v", got, want)
+	text := "[General]\r\nD:\\Ignore\r\nSavePath = \"D:\\Archive\\资料 📂\"\r\nBackupPath=E:\\Backups\r\n"
+	want := []string{`D:\Archive\资料 📂`}
+	le, be := []byte{0xff, 0xfe}, []byte{0xfe, 0xff}
+	for _, word := range utf16.Encode([]rune(text)) {
+		le = binary.LittleEndian.AppendUint16(le, word)
+		be = binary.BigEndian.AppendUint16(be, word)
 	}
-
-	text := "[General]\r\nSavePath=D:\\Archive\\ClientData\r\n"
-	words := make([]uint16, len(text))
-	for i, r := range text {
-		words[i] = uint16(r)
-	}
-	utf16 := []byte{0xff, 0xfe}
-	for _, word := range words {
-		utf16 = binary.LittleEndian.AppendUint16(utf16, word)
-	}
-	if got := parseWindowsConfig(utf16); !reflect.DeepEqual(got, want) {
-		t.Fatalf("UTF-16 parseWindowsConfig = %#v, want %#v", got, want)
+	for name, data := range map[string][]byte{"UTF-8": []byte(text), "UTF-16LE": le, "UTF-16BE": be, "no BOM": le[2:]} {
+		if got := windowsPathValues(data, "", "", false); !slices.Equal(got, want) {
+			t.Errorf("%s config = %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -56,11 +51,21 @@ func TestParseWindowsLocationFile(t *testing.T) {
 			input: `\\?\D:\CustomChat`,
 			want:  []string{`D:\CustomChat`},
 		},
+		{
+			name:  "quoted UNC with extended prefix",
+			input: `SavePath = "\\?\UNC\server\共享\Project A"`,
+			want:  []string{`\\server\共享\Project A`},
+		},
+		{
+			name:  "mixed location pointer and save path",
+			input: "# comment\nmyDOCUMENT:/档案\nsavePATH=APPDATA:/Cache\n",
+			want:  []string{docs + `\档案`, roaming + `\Cache`},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := parseWindowsLocationFile([]byte(tc.input), docs, roaming); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("parseWindowsLocationFile(%q) = %#v, want %#v", tc.input, got, tc.want)
+			if got := windowsPathValues([]byte(tc.input), docs, roaming, true); !slices.Equal(got, tc.want) {
+				t.Fatalf("windowsPathValues(%q) = %#v, want %#v", tc.input, got, tc.want)
 			}
 		})
 	}
@@ -85,8 +90,8 @@ func TestWindowsDataRootCandidates(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := windowsDataRootCandidates(test.path, getenv); !reflect.DeepEqual(got, test.want) {
-				t.Fatalf("windowsDataRootCandidates = %#v, want %#v", got, test.want)
+			if got := appendWindowsDataRoot(nil, test.path, getenv); !slices.Equal(got, test.want) {
+				t.Fatalf("appendWindowsDataRoot = %#v, want %#v", got, test.want)
 			}
 		})
 	}
@@ -102,8 +107,16 @@ func TestWindowsKVCommCandidatesPrefersAppDataAndFallsBackToAccount(t *testing.T
 		roaming + `\` + windowsVendorDir + `\` + windowsConfigAppDir + `\net_1\kvcomm`,
 		`D:\ChatStore\` + accountFilesDir + `\` + AccountIDPrefix + `alice\net\kvcomm`,
 	}
-	if !reflect.DeepEqual(got, want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("windowsKVCommCandidates = %#v, want %#v", got, want)
+	}
+}
+
+func TestUniqueWindowsPathsPreservesPriority(t *testing.T) {
+	got := uniqueWindowsPaths(`\\Server\团队\One Two\`, `D:/资料/`, `//SERVER/团队/one two`, `d:\资料`)
+	want := []string{`\\Server\团队\One Two`, `D:\资料`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("windows roots = %q, want %q", got, want)
 	}
 }
 

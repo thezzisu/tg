@@ -3,33 +3,39 @@
 package capture
 
 import (
-	"fmt"
+	"os"
 	"testing"
 )
 
-func TestParseProcStatHandlesSpacesAndParensInCommand(t *testing.T) {
-	// state field, then ppid=42, then fields up to start time (field 22) = 987654.
-	tail := []string{"S", "42"}
-	for i := 5; i <= 21; i++ {
-		tail = append(tail, fmt.Sprint(i))
-	}
-	tail = append(tail, "987654")
-	stat := "123 (desktop (main))"
-	for _, f := range tail {
-		stat += " " + f
-	}
-	ppid, start, err := parseProcStat(stat)
+func TestCaptureIdentityPinsExecutableAndMountNamespace(t *testing.T) {
+	uid := uint32(os.Getuid())
+	id, err := captureIdentity(os.Getpid(), uid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ppid != 42 || start != 987654 {
-		t.Fatalf("parseProcStat = (%d, %d), want (42, 987654)", ppid, start)
+	if id.mountNSDev == 0 || id.mountNSIno == 0 {
+		t.Fatalf("mount namespace = (%d, %d), want nonzero", id.mountNSDev, id.mountNSIno)
 	}
-}
+	if id.executableInode == 0 {
+		t.Fatalf("executable inode = %d, want nonzero", id.executableInode)
+	}
+	if err := id.verify(); err != nil {
+		t.Fatalf("verify current process: %v", err)
+	}
 
-func TestParseStatusUIDUsesRealUID(t *testing.T) {
-	uid, ok := parseStatusUID("Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n")
-	if !ok || uid != 1000 {
-		t.Fatalf("parseStatusUID = (%d, %v), want (1000, true)", uid, ok)
+	changedNS := *id
+	changedNS.mountNSIno++
+	if err := changedNS.verify(); err == nil {
+		t.Fatal("verify accepted a changed mount namespace")
+	}
+
+	changedExe := *id
+	changedExe.executableInode++
+	if err := changedExe.verify(); err == nil {
+		t.Fatal("verify accepted a changed executable inode")
+	}
+
+	if _, err := captureIdentity(os.Getpid(), uid+1); err == nil {
+		t.Fatal("captureIdentity accepted a mismatched uid")
 	}
 }

@@ -9,26 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/thezzisu/tg/v2/internal/env"
 	"github.com/thezzisu/tg/v2/internal/paths"
 )
-
-// FindBase returns the account directory that holds the media cache: the
-// first account directory with `Message/MessageTemp` (3.x) or `msg` (4.x).
-// It reports false when none exists.
-func FindBase(e env.Env) (string, bool) {
-	return FindBaseForAccount(e, "", "")
-}
-
-// FindBaseForStore resolves the media cache directory for the account owning dbDir.
-func FindBaseForStore(e env.Env, dbDir string) (string, bool) {
-	return FindBaseForAccount(e, dbDir, "")
-}
 
 // FindBaseForAccount resolves the media cache directory belonging to the
 // selected database's account. When dbDir or accountID identifies a specific
 // account, another account's media cache is never substituted.
-func FindBaseForAccount(e env.Env, dbDir, accountID string) (string, bool) {
+func FindBaseForAccount(view paths.View, dbDir, accountID string) (string, bool) {
 	var dbParentName string
 	if dbDir != "" {
 		clean := filepath.Clean(dbDir)
@@ -36,12 +23,8 @@ func FindBaseForAccount(e env.Env, dbDir, accountID string) (string, bool) {
 		if strings.EqualFold(filepath.Base(clean), "db_storage") && parent != "" && parent != "." && parent != clean {
 			dbParentName = filepath.Base(parent)
 		}
-		for dir, depth := parent, 0; depth < 2 && dir != "" && dir != "."; dir, depth = filepath.Dir(dir), depth+1 {
-			if accountID == "" {
-				if id := paths.AccountID(dir); id != "" {
-					accountID = id
-				}
-			}
+		if accountID == "" {
+			accountID = paths.StorageAccountID(clean)
 		}
 		for dir, depth := parent, 0; depth < 2 && dir != "" && dir != "."; dir, depth = filepath.Dir(dir), depth+1 {
 			if !hasMediaStorage(dir) {
@@ -64,26 +47,9 @@ func FindBaseForAccount(e env.Env, dbDir, accountID string) (string, bool) {
 		return dbDir == ""
 	}
 
-	for _, dbStorage := range paths.FindDBStorageDirs(e.Home) {
-		for account, depth := filepath.Dir(dbStorage), 0; depth < 2; account, depth = filepath.Dir(account), depth+1 {
-			if paths.AccountID(account) != "" && hasMediaStorage(account) && matchesAccount(account) {
-				return account, true
-			}
-		}
-	}
-	for _, root := range paths.AccountFilesCandidateDirs(e.Home) {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			account := filepath.Join(root, entry.Name())
-			if !isDir(account) {
-				continue
-			}
-			if hasMediaStorage(account) && matchesAccount(account) {
-				return account, true
-			}
+	for _, account := range view.AccountDirs() {
+		if matchesAccount(account) && hasMediaStorage(account) {
+			return account, true
 		}
 	}
 	return "", false

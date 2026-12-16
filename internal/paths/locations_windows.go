@@ -24,40 +24,51 @@ func localAppDataDir(home string, getenv func(string) string) string {
 	return `AppData\Local`
 }
 
-func AccountFilesCandidateDirs(home string) []string {
-	var roots []string
-	roots = appendWindowsDataRoot(roots, os.Getenv("TG_DATA_DIR"), os.Getenv)
+func accountFilesDirs(home string) []string {
+	docs := resolveWindowsDocumentsDir(home)
+	roaming := resolveWindowsRoamingAppDataDir(home)
+	return windowsAccountFilesDirs(home, docs, roaming, os.Getenv("TG_DATA_DIR"))
+}
 
-	docsDir := resolveWindowsDocumentsDir(home)
-	roamingDir := resolveWindowsRoamingAppDataDir(home)
-
+func windowsAccountFilesDirs(home, docsDir, roamingDir, override string) []string {
+	overrides := appendWindowsDataRoot(nil, override, os.Getenv)
+	roots := overrides
 	for _, appRoot := range windowsAppDataRoots(home, roamingDir) {
 		primary := filepath.Join(appRoot, "config", windowsLastDirConfigName())
-		for _, value := range readWindowsLocationRoots(primary, docsDir, roamingDir) {
+		data, err := readBoundedFile(primary)
+		if err != nil {
+			continue
+		}
+		for _, value := range windowsPathValues(data, docsDir, roamingDir, true) {
 			roots = appendWindowsDataRoot(roots, value, os.Getenv)
 		}
 	}
 
-	if docs, err := windows.KnownFolderPath(windows.FOLDERID_Documents, 0); err == nil && docs != "" {
-		roots = append(roots, filepath.Join(docs, accountFilesDir))
+	// Search config.ini under the default home first, even when Documents
+	// is redirected. The redirected location takes priority for data itself.
+	var local, redirected string
+	if docsDir != "" {
+		redirected = filepath.Join(docsDir, accountFilesDir)
 	}
 	if home != "" {
-		roots = append(roots, filepath.Join(home, "Documents", accountFilesDir))
+		local = DocumentsAccountFilesDir(home)
 	}
+	roots = append(roots, redirected, local)
 
-	for _, config := range windowsConfigPaths(home) {
-		for _, value := range configDataRoots(config, docsDir, roamingDir) {
+	configRoots := append([]string{local, redirected}, overrides...)
+	for _, config := range windowsConfigPaths(configRoots) {
+		data, err := readBoundedFile(config)
+		if err != nil {
+			continue
+		}
+		for _, value := range windowsPathValues(data, docsDir, roamingDir, false) {
 			roots = appendWindowsDataRoot(roots, value, os.Getenv)
 		}
 	}
 	return uniqueWindowsPaths(roots...)
 }
 
-func KVCommCandidateDirs(home string) []string {
-	return KVCommCandidateDirsForAccount(home, "")
-}
-
-func KVCommCandidateDirsForAccount(home, accountDir string) []string {
+func kvCommDirs(home, accountDir string) []string {
 	roamingDir := resolveWindowsRoamingAppDataDir(home)
 	var netSubdirs []string
 	for _, appRoot := range windowsAppDataRoots(home, roamingDir) {
@@ -73,7 +84,7 @@ func KVCommCandidateDirsForAccount(home, accountDir string) []string {
 	}
 	candidates := windowsKVCommCandidates(home, roamingDir, accountDir, netSubdirs)
 	if accountDir == "" {
-		for _, root := range AccountFilesCandidateDirs(home) {
+		for _, root := range accountFilesDirs(home) {
 			accounts, err := os.ReadDir(root)
 			if err != nil {
 				continue
@@ -111,18 +122,8 @@ func resolveWindowsRoamingAppDataDir(home string) string {
 	return ""
 }
 
-func windowsConfigPaths(home string) []string {
+func windowsConfigPaths(dataRoots []string) []string {
 	var paths []string
-	var dataRoots []string
-	if home != "" {
-		dataRoots = append(dataRoots, filepath.Join(home, "Documents", accountFilesDir))
-	}
-	if docs, err := windows.KnownFolderPath(windows.FOLDERID_Documents, 0); err == nil && docs != "" {
-		dataRoots = append(dataRoots, filepath.Join(docs, accountFilesDir))
-	}
-	if root := os.Getenv("TG_DATA_DIR"); root != "" {
-		dataRoots = append(dataRoots, windowsDataRootCandidates(root, os.Getenv)...)
-	}
 	for _, dataRoot := range uniqueWindowsPaths(dataRoots...) {
 		paths = append(paths, filepath.Join(dataRoot, "config.ini"))
 		accounts, err := os.ReadDir(dataRoot)
@@ -136,28 +137,6 @@ func windowsConfigPaths(home string) []string {
 		}
 	}
 	return uniqueWindowsPaths(paths...)
-}
-
-func readWindowsLocationRoots(path, docsDir, roamingDir string) []string {
-	data, err := readBoundedFile(path)
-	if err != nil {
-		return nil
-	}
-	return parseWindowsLocationFile(data, docsDir, roamingDir)
-}
-
-func configDataRoots(path, docsDir, roamingDir string) []string {
-	data, err := readBoundedFile(path)
-	if err != nil {
-		return nil
-	}
-	var roots []string
-	for _, value := range parseWindowsConfig(data) {
-		if expanded := expandWindowsLocationToken(value, docsDir, roamingDir); expanded != "" {
-			roots = appendWindowsDataRoot(roots, expanded, os.Getenv)
-		}
-	}
-	return uniqueWindowsPaths(roots...)
 }
 
 func readBoundedFile(path string) ([]byte, error) {

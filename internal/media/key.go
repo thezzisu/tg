@@ -55,7 +55,7 @@ func findKeyRingMode(e env.Env, base string, samples []string, requireSampleMatc
 	if account == "" {
 		return nil, fmt.Errorf("cannot determine clean account id from path: %s", base)
 	}
-	candidates := paths.KVCommCandidateDirsForAccount(e.Home, base)
+	candidates := e.ClientPaths().KVCommDirs(base)
 	var existing []string
 	var codes []uint64
 	var firstErr error

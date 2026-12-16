@@ -185,33 +185,18 @@ type Cache struct {
 	keyRing []Keys
 }
 
-// OpenCache opens the media cache of username. With minMonth (`YYYY-MM`,
-// "" for none), month directories before it are invisible.
-func OpenCache(e env.Env, username, minMonth string) (*Cache, error) {
-	return OpenCacheForAccount(e, "", "", username, minMonth)
-}
-
-// OpenCacheForStore opens the media cache of username for the account owning dbDir.
-func OpenCacheForStore(e env.Env, dbDir, username, minMonth string) (*Cache, error) {
-	return OpenCacheForAccount(e, dbDir, "", username, minMonth)
-}
-
 // OpenCacheForAccount opens the media cache of username restricted to the
-// account owning dbDir / accountID.
+// account owning dbDir / accountID. minMonth (YYYY-MM) excludes older months.
 func OpenCacheForAccount(e env.Env, dbDir, accountID, username, minMonth string) (*Cache, error) {
-	base, ok := FindBaseForAccount(e, dbDir, accountID)
+	base, ok := FindBaseForAccount(e.ClientPaths(), dbDir, accountID)
 	if !ok {
 		return nil, ErrNoMediaBase
 	}
-	return newCache(e, base, username, minMonth), nil
+	return NewCacheAtBase(e, base, username, minMonth), nil
 }
 
 // NewCacheAtBase opens a Cache rooted at an already-discovered media base.
 func NewCacheAtBase(e env.Env, base, username, minMonth string) *Cache {
-	return newCache(e, base, username, minMonth)
-}
-
-func newCache(e env.Env, base, username, minMonth string) *Cache {
 	chatHash := md5Hex(username)
 	chat := filepath.Join(base, "msg/attach", chatHash)
 	c := &Cache{env: e, base: base}

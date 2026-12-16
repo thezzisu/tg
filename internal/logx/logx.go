@@ -53,6 +53,9 @@ func parseEnv(v string) Level {
 // Enabled reports whether messages at l are written.
 func Enabled(l Level) bool { return Level(level.Load()) >= l }
 
+// SetLevel overrides the active log level.
+func SetLevel(l Level) { level.Store(int32(l)) }
+
 func Errorf(format string, args ...any) { emit(Error, "error: ", format, args) }
 func Warnf(format string, args ...any)  { emit(Warn, "warning: ", format, args) }
 func Infof(format string, args ...any)  { emit(Info, "", format, args) }

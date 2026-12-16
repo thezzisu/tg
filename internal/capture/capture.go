@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -198,7 +197,7 @@ func runAuto(e env.Env, opts Options, stateDB string) (Result, error) {
 
 func runLogin(ctx context.Context, e env.Env, opts Options, stateDB string, timeout int, backend loginBackend) (Result, error) {
 	candidates, err := candidateStorages(e, opts.DBDir)
-	if err != nil && (opts.DBDir != "" || runtime.GOOS != "windows" || e.Home == "") {
+	if err != nil && (opts.DBDir != "" || e.Home == "") {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
 	state, err := loadState(stateDB)
@@ -213,6 +212,7 @@ func runLogin(ctx context.Context, e env.Env, opts Options, stateDB string, time
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
 	defer material.Wipe()
+	e.RefreshClientMounts()
 
 	if refreshed, rerr := candidateStorages(e, opts.DBDir); rerr == nil && len(refreshed) > 0 {
 		candidates = refreshed
@@ -249,7 +249,7 @@ func candidateStorages(e env.Env, dbDir string) ([]string, error) {
 	if e.Home == "" {
 		return nil, fmt.Errorf("Cannot find home directory for source discovery")
 	}
-	dirs := paths.FindDBStorageDirs(e.Home)
+	dirs := e.ClientPaths().DBStorageDirs()
 	if len(dirs) == 0 {
 		return nil, fmt.Errorf("Cannot auto-detect the source database directory; use --db-dir")
 	}

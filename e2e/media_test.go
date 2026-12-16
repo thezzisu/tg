@@ -276,7 +276,7 @@ func TestForwardedRecordMediaQueryAndExport(t *testing.T) {
 	accountBase := filepath.Join(accountParent, acctFolder)
 	kvDir := filepath.Join(accountBase, "net", "kvcomm")
 	if runtime.GOOS != "windows" {
-		kvDirs := paths.KVCommCandidateDirsForAccount(e.Home, accountBase)
+		kvDirs := paths.View{Home: e.Home}.KVCommDirs(accountBase)
 		if len(kvDirs) == 0 {
 			t.Fatal("no kvcomm candidate dirs")
 		}
@@ -684,7 +684,7 @@ func TestForwardedVideosMixedRecordMediaAndExport(t *testing.T) {
 	accountBase := filepath.Join(accountParent, acctFolder)
 	kvDir := filepath.Join(accountBase, "net", "kvcomm")
 	if runtime.GOOS != "windows" {
-		kvDirs := paths.KVCommCandidateDirsForAccount(e.Home, accountBase)
+		kvDirs := paths.View{Home: e.Home}.KVCommDirs(accountBase)
 		if len(kvDirs) == 0 {
 			t.Fatal("no kvcomm candidate dirs")
 		}
@@ -945,7 +945,7 @@ func TestCrossPipelineAttachmentConsistency(t *testing.T) {
 	accountBase := filepath.Join(accountParent, acctFolder)
 	kvDir := filepath.Join(accountBase, "net", "kvcomm")
 	if runtime.GOOS != "windows" {
-		kvDir = paths.KVCommCandidateDirsForAccount(e.Home, accountBase)[0]
+		kvDir = paths.View{Home: e.Home}.KVCommDirs(accountBase)[0]
 	}
 	if err := os.MkdirAll(kvDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1139,7 +1139,7 @@ func TestForwardedRecVerificationStickerSlotVoiceFallbackAndAtomicExport(t *test
 	accountBase := filepath.Join(accountParent, acctFolder)
 	kvDir := filepath.Join(accountBase, "net", "kvcomm")
 	if runtime.GOOS != "windows" {
-		kvDir = paths.KVCommCandidateDirsForAccount(e.Home, accountBase)[0]
+		kvDir = paths.View{Home: e.Home}.KVCommDirs(accountBase)[0]
 	}
 	if err := os.MkdirAll(kvDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -1583,7 +1583,7 @@ func TestMultiShardVoicesResourcePackedKeyRotationAndNonMD5Isolation(t *testing.
 	accountBase := filepath.Join(accountParent, acctFolder)
 	kvDir := filepath.Join(accountBase, "net", "kvcomm")
 	if runtime.GOOS != "windows" {
-		kvDir = paths.KVCommCandidateDirsForAccount(e.Home, accountBase)[0]
+		kvDir = paths.View{Home: e.Home}.KVCommDirs(accountBase)[0]
 	}
 	if err := os.MkdirAll(kvDir, 0o700); err != nil {
 		t.Fatal(err)

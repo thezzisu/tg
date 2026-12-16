@@ -4,21 +4,19 @@ package capture
 
 import (
 	"fmt"
-	"os"
-	"sort"
-	"strconv"
-	"strings"
 	"syscall"
+
+	"github.com/thezzisu/tg/v2/internal/procfs"
 )
 
 type processIdentity struct {
 	pid             int
 	uid             uint32
-	parentPID       int
 	startTimeTicks  uint64
 	executableDev   uint64
 	executableInode uint64
-	executablePath  string
+	mountNSDev      uint64
+	mountNSIno      uint64
 }
 
 func (p *processIdentity) procExePath() string {
@@ -32,7 +30,9 @@ func (p *processIdentity) verify() error {
 	}
 	if current.startTimeTicks != p.startTimeTicks ||
 		current.executableDev != p.executableDev ||
-		current.executableInode != p.executableInode {
+		current.executableInode != p.executableInode ||
+		current.mountNSDev != p.mountNSDev ||
+		current.mountNSIno != p.mountNSIno {
 		return fmt.Errorf("Desktop client process changed during capture setup; retry.")
 	}
 	return nil
@@ -40,45 +40,15 @@ func (p *processIdentity) verify() error {
 
 // findUserMainProcess returns the single top-level client process owned by uid.
 func findUserMainProcess(uid uint32, processName string) (*processIdentity, error) {
-	entries, err := os.ReadDir("/proc")
+	roots, err := procfs.FindRoots(processName, uid)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot enumerate Linux processes: %w", err)
 	}
-	var candidates []*processIdentity
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-		if err != nil {
-			continue
-		}
-		if strings.TrimRight(string(comm), "\n") != processName {
-			continue
-		}
-		if id, err := captureIdentity(pid, uid); err == nil {
-			candidates = append(candidates, id)
-		}
-	}
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("Desktop client is not running.")
-	}
-
-	pids := map[int]bool{}
-	for _, c := range candidates {
-		pids[c.pid] = true
-	}
-	var roots []*processIdentity
-	for _, c := range candidates {
-		if !pids[c.parentPID] {
-			roots = append(roots, c)
-		}
-	}
-	sort.Slice(roots, func(i, j int) bool { return roots[i].startTimeTicks < roots[j].startTimeTicks })
 	switch len(roots) {
+	case 0:
+		return nil, fmt.Errorf("Desktop client is not running.")
 	case 1:
-		return roots[0], nil
+		return pinIdentity(roots[0])
 	default:
 		return nil, fmt.Errorf(
 			"Found %d independent desktop client processes; close duplicates and retry.", len(roots))
@@ -86,92 +56,35 @@ func findUserMainProcess(uid uint32, processName string) (*processIdentity, erro
 }
 
 func captureIdentity(pid int, expectedUID uint32) (*processIdentity, error) {
-	statusRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		return nil, fmt.Errorf("Cannot read desktop process status: %w", err)
-	}
-	status := string(statusRaw)
-	uid, ok := parseStatusUID(status)
-	if !ok {
-		return nil, fmt.Errorf("Desktop process status has no uid")
-	}
-	if uid != expectedUID {
-		return nil, fmt.Errorf("Desktop process belongs to another user")
-	}
-	for _, line := range strings.Split(status, "\n") {
-		if strings.HasPrefix(line, "State:") && (strings.Contains(line, " Z ") || strings.Contains(line, "(zombie)")) {
-			return nil, fmt.Errorf("Desktop process is a zombie")
-		}
-	}
-
-	statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	proc, err := procfs.ReadProcess(pid)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot read desktop process identity: %w", err)
 	}
-	parentPID, startTime, err := parseProcStat(string(statRaw))
-	if err != nil {
-		return nil, err
+	if proc.UID != expectedUID {
+		return nil, fmt.Errorf("Desktop process belongs to another user")
 	}
+	if proc.State == "Z" {
+		return nil, fmt.Errorf("Desktop process is a zombie")
+	}
+	return pinIdentity(proc)
+}
 
-	exe := fmt.Sprintf("/proc/%d/exe", pid)
-	var st syscall.Stat_t
-	if err := syscall.Stat(exe, &st); err != nil {
+func pinIdentity(proc procfs.Process) (*processIdentity, error) {
+	var exe syscall.Stat_t
+	if err := syscall.Stat(fmt.Sprintf("/proc/%d/exe", proc.PID), &exe); err != nil {
 		return nil, fmt.Errorf("Cannot inspect desktop process executable: %w", err)
 	}
-	target, err := os.Readlink(exe)
-	if err != nil {
-		return nil, fmt.Errorf("Cannot resolve desktop process executable: %w", err)
+	var ns syscall.Stat_t
+	if err := syscall.Stat(fmt.Sprintf("/proc/%d/ns/mnt", proc.PID), &ns); err != nil {
+		return nil, fmt.Errorf("Cannot inspect desktop process mount namespace: %w", err)
 	}
-
 	return &processIdentity{
-		pid:             pid,
-		uid:             uid,
-		parentPID:       parentPID,
-		startTimeTicks:  startTime,
-		executableDev:   uint64(st.Dev),
-		executableInode: uint64(st.Ino),
-		executablePath:  target,
+		pid:             proc.PID,
+		uid:             proc.UID,
+		startTimeTicks:  proc.StartTimeTicks,
+		executableDev:   uint64(exe.Dev),
+		executableInode: uint64(exe.Ino),
+		mountNSDev:      uint64(ns.Dev),
+		mountNSIno:      uint64(ns.Ino),
 	}, nil
-}
-
-func parseStatusUID(status string) (uint32, bool) {
-	for _, line := range strings.Split(status, "\n") {
-		if !strings.HasPrefix(line, "Uid:") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0, false
-		}
-		v, err := strconv.ParseUint(fields[1], 10, 32)
-		if err != nil {
-			return 0, false
-		}
-		return uint32(v), true
-	}
-	return 0, false
-}
-
-func parseProcStat(stat string) (int, uint64, error) {
-	close := strings.LastIndexByte(stat, ')')
-	if close < 0 {
-		return 0, 0, fmt.Errorf("Malformed /proc stat command field")
-	}
-	rest := stat[close+1:]
-	fields := strings.Fields(rest)
-	if len(fields) < 2 {
-		return 0, 0, fmt.Errorf("Missing /proc stat parent pid")
-	}
-	parentPID, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return 0, 0, fmt.Errorf("Invalid /proc stat parent pid: %w", err)
-	}
-	if len(fields) < 20 {
-		return 0, 0, fmt.Errorf("Missing /proc stat start time")
-	}
-	startTime, err := strconv.ParseUint(fields[19], 10, 64)
-	if err != nil {
-		return 0, 0, fmt.Errorf("Invalid /proc stat start time: %w", err)
-	}
-	return parentPID, startTime, nil
 }

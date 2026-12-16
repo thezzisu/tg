@@ -1,9 +1,6 @@
 package paths
 
-import (
-	"path/filepath"
-	"runtime"
-)
+import "runtime"
 
 const mask = 0x5a
 
@@ -25,6 +22,7 @@ var (
 	// CipherConfigAnchor locates the cipher configuration in the desktop binary.
 	CipherConfigAnchor  = []byte(unmask(57, 53, 55, 116, 14, 63, 52, 57, 63, 52, 46, 116, 13, 25, 30, 24, 116, 25, 53, 52, 60, 51, 61, 116, 25, 51, 42, 50, 63, 40))
 	linuxConfigDir      = unmask(116, 34, 45, 63, 57, 50, 59, 46)
+	flatpakAppID        = unmask(57, 53, 55, 116, 46, 63, 52, 57, 63, 52, 46, 116, 13, 63, 25, 50, 59, 46)
 	windowsDesktopStem  = unmask(13, 63, 51, 34, 51, 52)
 	windowsVendorDir    = unmask(14, 63, 52, 57, 63, 52, 46)
 	windowsConfigAppDir = unmask(34, 45, 63, 57, 50, 59, 46)
@@ -48,26 +46,4 @@ func DesktopAppProcess() string {
 // DesktopEngineDLL is the Windows client DLL that houses the database engine.
 func DesktopEngineDLL() string {
 	return windowsDesktopStem + ".dll"
-}
-
-func containerDataDir(home string) string {
-	return filepath.Join(home, "Library/Containers", containerID, "Data")
-}
-
-func documentsAccountFilesDir(home string) string {
-	return filepath.Join(containerDataDir(home), "Documents", accountFilesDir)
-}
-
-func linuxAccountFilesDir(home string) string {
-	return filepath.Join(home, "Documents", accountFilesDir)
-}
-
-// DocumentsAccountFilesDir returns `<home>/Documents/<account-files-dir>`.
-func DocumentsAccountFilesDir(home string) string {
-	return filepath.Join(home, "Documents", accountFilesDir)
-}
-
-// AppSupportDir is the older macOS location of versioned account directories.
-func AppSupportDir(home string) string {
-	return filepath.Join(containerDataDir(home), "Library/Application Support", containerID)
 }

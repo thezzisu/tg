@@ -10,7 +10,8 @@ import (
 	"github.com/thezzisu/tg/v2/internal/paths"
 )
 
-// Env is everything tg reads from its process environment.
+// Env is a command snapshot, passed by value. Copies share the lazy client
+// path lookup until a caller refreshes its own copy.
 type Env struct {
 	// Home is the user's home directory.
 	Home string
@@ -24,19 +25,34 @@ type Env struct {
 	Now func() time.Time
 	// Getenv reads a variable; tests substitute a map.
 	Getenv func(string) string
+
+	mapClientPath func(string) string
 }
 
 // FromProcess reads the real process environment.
 func FromProcess() Env {
 	home, _ := os.UserHomeDir()
 	return Env{
-		Home:    home,
-		StateDB: paths.StateDBPathFor(home, os.Getenv),
-		TempDir: os.TempDir(),
-		Loc:     time.Local,
-		Now:     time.Now,
-		Getenv:  os.Getenv,
+		Home:          home,
+		StateDB:       paths.StateDBPathFor(home, os.Getenv),
+		TempDir:       os.TempDir(),
+		Loc:           time.Local,
+		Now:           time.Now,
+		Getenv:        os.Getenv,
+		mapClientPath: clientPathMapper(),
 	}
+}
+
+// ClientPaths returns a view without triggering filesystem discovery. Obtaining
+// a view is safe while building commands that may never open a data source.
+func (e Env) ClientPaths() paths.View {
+	return paths.View{Home: e.Home, MapPath: e.mapClientPath}
+}
+
+// RefreshClientMounts replaces only this copy's lookup. Previously returned
+// views and other Env values keep their snapshot.
+func (e *Env) RefreshClientMounts() {
+	e.mapClientPath = clientPathMapper()
 }
 
 // Var reads an environment variable, returning "" when Getenv is nil.

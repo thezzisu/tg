@@ -146,7 +146,7 @@ type mediaSources struct {
 }
 
 func findMediaSources(e env.Env, dbDir, accountID, username string, jobs int) mediaSources {
-	base, ok := media.FindBaseForAccount(e, dbDir, accountID)
+	base, ok := media.FindBaseForAccount(e.ClientPaths(), dbDir, accountID)
 	if !ok {
 		return mediaSources{}
 	}

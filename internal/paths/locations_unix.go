@@ -17,22 +17,30 @@ func localAppDataDir(home string, getenv func(string) string) string {
 	return ".local/share"
 }
 
-func AccountFilesCandidateDirs(home string) []string {
-	if runtime.GOOS == "linux" {
-		return []string{linuxAccountFilesDir(home), documentsAccountFilesDir(home)}
-	}
-	return []string{documentsAccountFilesDir(home), linuxAccountFilesDir(home)}
+func flatpakHome(home string) string {
+	return filepath.Join(home, ".var", "app", flatpakAppID)
 }
 
-func KVCommCandidateDirs(home string) []string {
+func accountFilesDirs(home string) []string {
+	docs := DocumentsAccountFilesDir(home)
+	mac := DocumentsAccountFilesDir(containerDataDir(home))
+	if runtime.GOOS == "linux" {
+		return []string{
+			docs,
+			filepath.Join(home, accountFilesDir),
+			filepath.Join(flatpakHome(home), accountFilesDir),
+			mac,
+		}
+	}
+	return []string{mac, docs}
+}
+
+func kvCommDirs(home, _ string) []string {
 	mac := filepath.Join(containerDataDir(home), "Documents/app_data/net/kvcomm")
 	linux := filepath.Join(home, linuxConfigDir, "net/kvcomm")
 	if runtime.GOOS == "linux" {
-		return []string{linux, mac}
+		flatpak := filepath.Join(flatpakHome(home), linuxConfigDir, "net/kvcomm")
+		return []string{linux, flatpak, mac}
 	}
 	return []string{mac, linux}
-}
-
-func KVCommCandidateDirsForAccount(home, _ string) []string {
-	return KVCommCandidateDirs(home)
 }

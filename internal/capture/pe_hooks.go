@@ -116,9 +116,8 @@ func peSectionBytes(f *pe.File, name string) (*sectionData, error) {
 		data = data[:s.VirtualSize]
 	}
 	return &sectionData{
-		address:    uint64(s.VirtualAddress),
-		fileOffset: uint64(s.Offset),
-		data:       data,
+		address: uint64(s.VirtualAddress),
+		data:    data,
 	}, nil
 }
 

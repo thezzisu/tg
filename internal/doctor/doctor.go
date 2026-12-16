@@ -10,7 +10,6 @@ import (
 
 	"github.com/thezzisu/tg/v2/internal/env"
 	"github.com/thezzisu/tg/v2/internal/history"
-	"github.com/thezzisu/tg/v2/internal/keys"
 	"github.com/thezzisu/tg/v2/internal/media"
 	"github.com/thezzisu/tg/v2/internal/paths"
 	"github.com/thezzisu/tg/v2/internal/render"
@@ -35,24 +34,15 @@ func Run(e env.Env, o Options) render.DoctorReport {
 	r.tool("ffmpeg", ffmpeg, err)
 	decoder, err := voice.ResolveDecoder(e)
 	r.tool("voice decoder", decoder.Label(), err)
-	state, stateErr := keys.LoadState(o.StateDBPath)
-	if state != nil {
-		defer state.Wipe()
-	}
-	root := selectSource(e, o.DBDir, state)
-	var km keys.KeyMap
-	if state != nil && root != "" {
-		km, _ = state.Resolve(root)
-	}
-	r.keys(o.StateDBPath, state, stateErr)
-	root = r.source(o.DBDir, root, km)
-
-	var st *store.Store
-	if root != "" {
-		st = r.direct(root, o.StateDBPath)
-	}
+	diag, st, err := store.Diagnose(e.ClientPaths(), o.DBDir, o.StateDBPath)
+	r.keys(o.StateDBPath, diag)
+	r.source(o.DBDir, diag, st)
 	if st != nil {
 		defer st.Close()
+		r.status("direct source", render.StatusOK, "")
+		r.database(st, resolve.SessionDB, "session db")
+	} else if diag.Root != "" {
+		r.status("direct source", render.StatusError, err.Error())
 	}
 	if o.Session != "" {
 		d := &render.SessionDiagnosis{Query: o.Session, Kind: render.SessionUnavailable}
@@ -99,107 +89,56 @@ func (r *report) tool(label, path string, err error) {
 	r.status(label, render.StatusOK, path)
 }
 
-func (r *report) keys(path string, state *keys.State, loadErr error) {
+func (r *report) keys(path string, d store.Diagnostics) {
 	switch {
-	case loadErr != nil:
-		r.status("keys", render.StatusError, loadErr.Error())
-		return
-	case state == nil:
+	case d.StateErr != nil:
+		r.status("keys", render.StatusError, d.StateErr.Error())
+	case !d.HasState:
 		r.status("keys", render.StatusMissing, path)
+	case d.KeyCount == 0:
+		r.status("keys", render.StatusError, fmt.Sprintf("0 usable keys in %s", path))
+	default:
+		r.status("keys", render.StatusOK, fmt.Sprintf("%d keys in %s", d.KeyCount, path))
+	}
+}
+
+func (r *report) source(requested string, d store.Diagnostics, st *store.Store) {
+	if d.Root == "" {
+		if requested == "" {
+			requested = "auto-detection failed"
+		}
+		r.status("source db dir", render.StatusMissing, requested)
 		return
 	}
-	usable := state.TotalKeys()
-	if usable == 0 {
-		r.status("keys", render.StatusError, fmt.Sprintf("0 usable keys in %s", path))
-	} else {
-		r.status("keys", render.StatusOK, fmt.Sprintf("%d keys in %s", usable, path))
+	r.status("source db dir", render.StatusOK, d.Root)
+	if d.CatalogErr != nil {
+		r.status("source catalog", render.StatusError, d.CatalogErr.Error())
+		return
 	}
-}
-
-func selectSource(e env.Env, dbDir string, state *keys.State) string {
-	if dbDir != "" {
-		if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
-			return dbDir
-		}
-		return ""
-	}
-	if e.Home == "" {
-		return ""
-	}
-	candidates := paths.FindDBStorageDirs(e.Home)
-	if len(candidates) == 0 {
-		return ""
-	}
-	if len(candidates) > 1 && state != nil {
-		for _, cand := range candidates {
-			if _, ok := state.Resolve(cand); ok {
-				return cand
-			}
-		}
-	}
-	return candidates[0]
-}
-
-func (r *report) source(requested, root string, km keys.KeyMap) string {
-	if root == "" {
-		if requested != "" {
-			r.status("source db dir", render.StatusMissing, requested)
-		} else {
-			r.status("source db dir", render.StatusMissing, "auto-detection failed")
-		}
-		return ""
-	}
-	haveKeys := km != nil
-	r.status("source db dir", render.StatusOK, root)
-
-	files, err := keys.CollectSourceDatabases(root)
-	if err != nil {
-		r.status("source catalog", render.StatusError, err.Error())
-		return root
-	}
-	var shards []keys.SourceDatabase
-	chat, official := 0, 0
-	for _, f := range files {
+	var chat, official, covered, hot int
+	for _, f := range d.Files {
 		if _, ok := store.ChatShard.Number(f.RelPath); ok {
-			shards = append(shards, f)
 			chat++
 		} else if _, ok := store.OfficialShard.Number(f.RelPath); ok {
-			shards = append(shards, f)
 			official++
+		} else {
+			continue
+		}
+		if st != nil && st.HasKey(f.RelPath) {
+			covered++
+		}
+		if info, err := os.Stat(f.FullPath + "-wal"); err == nil && info.Size() > 0 {
+			hot++
 		}
 	}
 	r.fact("source numbered message dbs", strconv.Itoa(chat))
 	r.fact("source official-account dbs", strconv.Itoa(official))
 	coverage := "unknown"
-	if haveKeys {
-		covered := 0
-		for _, f := range shards {
-			if _, ok := km[f.RelPath]; ok {
-				covered++
-			}
-		}
-		coverage = fmt.Sprintf("%d/%d message dbs", covered, len(shards))
+	if st != nil {
+		coverage = fmt.Sprintf("%d/%d message dbs", covered, chat+official)
 	}
 	r.fact("message key coverage", coverage)
-	hot := 0
-	for _, f := range shards {
-		if st, err := os.Stat(f.FullPath + "-wal"); err == nil && st.Size() > 0 {
-			hot++
-		}
-	}
 	r.fact("live message WAL files", strconv.Itoa(hot))
-	return root
-}
-
-func (r *report) direct(root, stateDBPath string) *store.Store {
-	st, err := store.Discover(root, stateDBPath)
-	if err != nil {
-		r.status("direct source", render.StatusError, err.Error())
-		return nil
-	}
-	r.status("direct source", render.StatusOK, "")
-	r.database(st, resolve.SessionDB, "session db")
-	return st
 }
 
 func (r *report) database(st *store.Store, rel, label string) {

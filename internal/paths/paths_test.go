@@ -4,8 +4,49 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
+
+func TestStorageOrderAndLegacyFallback(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(appSupportDir(home), "v1", "account", "db_storage")
+	first, second := filepath.Join(home, "z"), filepath.Join(home, "a")
+	firstDB, secondDB := filepath.Join(first, "db_storage"), filepath.Join(second, "v2", "db_storage")
+	for _, dir := range []string{legacy, firstDB, secondDB} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No session file: tied activity keeps discovery order, not lexical order.
+	if got, want := storageDirs([]string{first, second, first}, home), []string{firstDB, secondDB}; !slices.Equal(got, want) {
+		t.Fatalf("tied order = %q, want %q", got, want)
+	}
+	if got := storageDirs(nil, home); !slices.Equal(got, []string{legacy}) {
+		t.Fatalf("fallback = %q, want [%q]", got, legacy)
+	}
+}
+
+func TestAccountSubdirsFollowDirectoryLinksOnly(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "linked-account")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation is unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, filepath.Join(root, "linked-file")); err != nil {
+		t.Fatal(err)
+	}
+	if got := subdirs(root); !slices.Equal(got, []string{link}) {
+		t.Fatalf("subdirectories = %q, want [%q]", got, link)
+	}
+}
 
 func TestEnsurePrivateDirExistingDir(t *testing.T) {
 	dir := t.TempDir()
